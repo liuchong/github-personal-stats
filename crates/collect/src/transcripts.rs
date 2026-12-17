@@ -24,7 +24,7 @@
 //! would mean reading the one thing this promised not to.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File},
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
@@ -51,7 +51,7 @@ use crate::{
 /// that carry them — so a line beyond this is skipped without being held. The
 /// bound is what keeps the collector's memory a property of this constant rather
 /// than of whatever the largest file an agent ever touched happened to be.
-const LINE_LIMIT: usize = 64 * 1024;
+pub(crate) const LINE_LIMIT: usize = 64 * 1024;
 
 /// Where each agent keeps its sessions, relative to the home directory.
 const CODEX_SESSIONS: [&str; 2] = [".codex", "sessions"];
@@ -73,12 +73,21 @@ pub fn claude_path(home: &Path) -> PathBuf {
 pub fn read(
     home: &Path,
     state_dir: &Path,
+    since: Option<&str>,
     days: &mut BTreeMap<String, DayBucket>,
 ) -> Result<Vec<Event>, CollectError> {
     let mut calendar = LocalCalendar::new()?;
     let mut moments = Vec::new();
-    read_codex(home, state_dir, &mut calendar, days, &mut moments)?;
-    read_claude(&claude_path(home), &mut calendar, days, &mut moments)?;
+    let floor_ms = resume::since_floor_seconds(since).map(|second| second * 1000);
+    read_codex(home, state_dir, floor_ms, &mut calendar, days, &mut moments)?;
+    read_claude(
+        &claude_path(home),
+        state_dir,
+        floor_ms,
+        &mut calendar,
+        days,
+        &mut moments,
+    )?;
     moments.sort_by_key(|moment| moment.second);
     Ok(moments)
 }
@@ -90,7 +99,7 @@ pub fn read(
 /// carry no language, and the time they account for is filed under the unnamed
 /// one rather than being spread over the languages the editor happened to see.
 /// Naming it would put hours against a language on no evidence at all.
-fn observed(
+pub(crate) fn observed(
     calendar: &mut LocalCalendar,
     stamp: &str,
     model: &str,
@@ -116,14 +125,15 @@ fn observed(
 fn read_codex(
     home: &Path,
     state_dir: &Path,
+    floor_ms: Option<i64>,
     calendar: &mut LocalCalendar,
     days: &mut BTreeMap<String, DayBucket>,
     moments: &mut Vec<Event>,
 ) -> Result<(), CollectError> {
     if let Some(index) = codex_index(home) {
         return match thread_index(&index) {
-            Ok(threads) => replay_codex(&threads, state_dir, calendar, days, moments),
-            Err(IndexFailure::Busy) => replay_stored(state_dir, days, moments),
+            Ok(threads) => replay_codex(&threads, state_dir, floor_ms, calendar, days, moments),
+            Err(IndexFailure::Busy) => replay_stored(state_dir, "codex", days, moments),
             Err(IndexFailure::Schema(message)) => Err(CollectError::UnexpectedSchema {
                 source: "terminal session index",
                 message,
@@ -135,6 +145,11 @@ fn read_codex(
         };
     }
     for path in transcripts(&codex_path(home))? {
+        if let Some(floor) = floor_ms
+            && resume::file_stamp(&path).is_some_and(|(updated_at_ms, _)| updated_at_ms < floor)
+        {
+            continue;
+        }
         accept_file(&path, calendar, days, moments)?;
     }
     Ok(())
@@ -149,41 +164,45 @@ fn read_codex(
 fn replay_codex(
     threads: &[(String, i64)],
     state_dir: &Path,
+    floor_ms: Option<i64>,
     calendar: &mut LocalCalendar,
     days: &mut BTreeMap<String, DayBucket>,
     moments: &mut Vec<Event>,
 ) -> Result<(), CollectError> {
     let mut kept = HashSet::new();
     for (path, updated_at_ms) in threads {
-        if path.is_empty() {
+        if path.is_empty() || floor_ms.is_some_and(|floor| *updated_at_ms < floor) {
             continue;
         }
         kept.insert(resume::file_id(path));
-        let captured = match resume::load(state_dir, path) {
+        let captured = match resume::load(state_dir, "codex", path) {
             Some(stored) if stored.updated_at_ms == *updated_at_ms => stored,
             _ => match capture_file(path, *updated_at_ms, calendar) {
                 Ok(fresh) => {
-                    resume::store(state_dir, &fresh)?;
+                    resume::store(state_dir, "codex", &fresh)?;
                     fresh
                 }
-                Err(CollectError::NotFound { .. }) => match resume::load(state_dir, path) {
-                    Some(stored) => stored,
-                    None => continue,
-                },
+                Err(CollectError::NotFound { .. }) => {
+                    match resume::load(state_dir, "codex", path) {
+                        Some(stored) => stored,
+                        None => continue,
+                    }
+                }
                 Err(error) => return Err(error),
             },
         };
         apply_captured(&captured, days, moments);
     }
-    resume::retain(state_dir, &kept)
+    resume::retain(state_dir, "codex", &kept)
 }
 
 fn replay_stored(
     state_dir: &Path,
+    source: &str,
     days: &mut BTreeMap<String, DayBucket>,
     moments: &mut Vec<Event>,
 ) -> Result<(), CollectError> {
-    let directory = resume::directory(state_dir);
+    let directory = resume::directory(state_dir, source);
     let entries = match fs::read_dir(&directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -213,7 +232,47 @@ fn replay_stored(
     Ok(())
 }
 
-fn apply_captured(
+pub(crate) struct ReplayScope<'a> {
+    pub state_dir: &'a Path,
+    pub source: &'a str,
+    pub floor_ms: Option<i64>,
+}
+
+pub(crate) fn replay_files<F>(
+    paths: Vec<PathBuf>,
+    scope: ReplayScope<'_>,
+    calendar: &mut LocalCalendar,
+    days: &mut BTreeMap<String, DayBucket>,
+    moments: &mut Vec<Event>,
+    mut capture: F,
+) -> Result<(), CollectError>
+where
+    F: FnMut(&Path, i64, u64, &mut LocalCalendar) -> Result<Captured, CollectError>,
+{
+    let mut kept = HashSet::new();
+    for path in paths {
+        let Some((updated_at_ms, size)) = resume::file_stamp(&path) else {
+            continue;
+        };
+        if scope.floor_ms.is_some_and(|floor| updated_at_ms < floor) {
+            continue;
+        }
+        let key = path.to_string_lossy().into_owned();
+        kept.insert(resume::file_id(&key));
+        let captured = match resume::load(scope.state_dir, scope.source, &key) {
+            Some(stored) if stored.updated_at_ms == updated_at_ms && stored.size == size => stored,
+            _ => {
+                let fresh = capture(&path, updated_at_ms, size, calendar)?;
+                resume::store(scope.state_dir, scope.source, &fresh)?;
+                fresh
+            }
+        };
+        apply_captured(&captured, days, moments);
+    }
+    resume::retain(scope.state_dir, scope.source, &kept)
+}
+
+pub(crate) fn apply_captured(
     captured: &Captured,
     days: &mut BTreeMap<String, DayBucket>,
     moments: &mut Vec<Event>,
@@ -247,8 +306,9 @@ fn accept_file(
     moments: &mut Vec<Event>,
 ) -> Result<(), CollectError> {
     let mut model = String::new();
+    let mut last_total = None;
     for line in lines(path)? {
-        accept_line(&line, &mut model, calendar, days, moments)?;
+        accept_line(&line, &mut model, &mut last_total, calendar, days, moments)?;
     }
     Ok(())
 }
@@ -266,12 +326,30 @@ fn capture_file(
         });
     }
     let mut model = String::new();
+    let mut last_total = None;
     let mut days = BTreeMap::new();
     let mut moments = Vec::new();
     for line in lines(file)? {
-        accept_line(&line, &mut model, calendar, &mut days, &mut moments)?;
+        accept_line(
+            &line,
+            &mut model,
+            &mut last_total,
+            calendar,
+            &mut days,
+            &mut moments,
+        )?;
         collapse_same_second(&mut moments);
     }
+    Ok(into_captured(path, updated_at_ms, 0, moments, days))
+}
+
+pub(crate) fn into_captured(
+    path: &str,
+    updated_at_ms: i64,
+    size: u64,
+    moments: Vec<Event>,
+    days: BTreeMap<String, DayBucket>,
+) -> Captured {
     let mut tokens = Vec::new();
     for (day, bucket) in days {
         for (model, usage) in bucket.tokens {
@@ -285,8 +363,9 @@ fn capture_file(
             });
         }
     }
-    Ok(Captured {
+    Captured {
         updated_at_ms,
+        size,
         path: path.to_owned(),
         moments: moments
             .into_iter()
@@ -302,10 +381,10 @@ fn capture_file(
             })
             .collect(),
         tokens,
-    })
+    }
 }
 
-fn collapse_same_second(moments: &mut Vec<Event>) {
+pub(crate) fn collapse_same_second(moments: &mut Vec<Event>) {
     if moments.len() < 2 {
         return;
     }
@@ -322,6 +401,7 @@ fn collapse_same_second(moments: &mut Vec<Event>) {
 fn accept_line(
     line: &str,
     model: &mut String,
+    last_total: &mut Option<(u64, u64, u64)>,
     calendar: &mut LocalCalendar,
     days: &mut BTreeMap<String, DayBucket>,
     moments: &mut Vec<Event>,
@@ -353,6 +433,18 @@ fn accept_line(
     let Some(stamp) = event["timestamp"].as_str() else {
         return Ok(());
     };
+    let total_spent = &payload["info"]["total_token_usage"];
+    let total = (
+        number(&total_spent["input_tokens"]),
+        number(&total_spent["cached_input_tokens"]),
+        number(&total_spent["output_tokens"]),
+    );
+    if total != (0, 0, 0) {
+        if *last_total == Some(total) {
+            return Ok(());
+        }
+        *last_total = Some(total);
+    }
     let spent = &payload["info"]["last_token_usage"];
     // Codex counts cached input inside its input figure, and reasoning inside
     // its output. The record keeps the cache apart, since tokens a cache served
@@ -447,56 +539,109 @@ fn classify_index(error: rusqlite::Error) -> IndexFailure {
 /// cost of that one request, so the figures are summed as they are read.
 fn read_claude(
     root: &Path,
+    state_dir: &Path,
+    floor_ms: Option<i64>,
     calendar: &mut LocalCalendar,
     days: &mut BTreeMap<String, DayBucket>,
     moments: &mut Vec<Event>,
 ) -> Result<(), CollectError> {
-    for path in transcripts(root)? {
-        for line in lines(&path)? {
-            let Some(stamp) = stamp_in(&line) else {
-                continue;
-            };
-            // Claude names the model on the messages that report usage, so a
-            // moment from any other line has none to give. That is the truth
-            // about it rather than a gap worth filling from a neighbour.
-            let named = model_of(&line);
-            observed(
-                calendar,
-                &stamp,
-                named.as_deref().unwrap_or_default(),
-                moments,
-            )?;
-
-            if !line.contains("\"usage\"") {
-                continue;
-            }
-            let Ok(event) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-            let message = &event["message"];
-            let spent = &message["usage"];
-            if !spent.is_object() {
-                continue;
-            }
-            let Some(stamp) = event["timestamp"].as_str() else {
-                continue;
-            };
-            // Writing to the cache is charged; reading from it is not, so only
-            // the read counts as cached.
-            let usage = TokenUsage {
-                input: number(&spent["input_tokens"])
-                    + number(&spent["cache_creation_input_tokens"]),
-                output: number(&spent["output_tokens"]),
-                cached: number(&spent["cache_read_input_tokens"]),
-            };
-            let model = message["model"].as_str().unwrap_or_default();
-            spend(days, calendar, stamp, model, usage)?;
-        }
-    }
-    Ok(())
+    let paths = transcripts(root)?;
+    replay_files(
+        paths,
+        ReplayScope {
+            state_dir,
+            source: "claude",
+            floor_ms,
+        },
+        calendar,
+        days,
+        moments,
+        capture_claude,
+    )
 }
 
-fn spend(
+fn capture_claude(
+    path: &Path,
+    updated_at_ms: i64,
+    size: u64,
+    calendar: &mut LocalCalendar,
+) -> Result<Captured, CollectError> {
+    let mut days = BTreeMap::new();
+    let mut moments = Vec::new();
+    let mut by_id: HashMap<String, (String, String, TokenUsage)> = HashMap::new();
+    for line in lines(path)? {
+        let Some(stamp) = stamp_in(&line) else {
+            continue;
+        };
+        // Claude names the model on the messages that report usage, so a
+        // moment from any other line has none to give. That is the truth
+        // about it rather than a gap worth filling from a neighbour.
+        let named = model_of(&line);
+        observed(
+            calendar,
+            &stamp,
+            named.as_deref().unwrap_or_default(),
+            &mut moments,
+        )?;
+        collapse_same_second(&mut moments);
+
+        if !line.contains("\"usage\"") {
+            continue;
+        }
+        let Ok(event) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let message = &event["message"];
+        let spent = &message["usage"];
+        if !spent.is_object() {
+            continue;
+        }
+        let Some(stamp) = event["timestamp"].as_str() else {
+            continue;
+        };
+        // Writing to the cache is charged; reading from it is not, so only
+        // the read counts as cached.
+        let usage = TokenUsage {
+            input: number(&spent["input_tokens"]) + number(&spent["cache_creation_input_tokens"]),
+            output: number(&spent["output_tokens"]),
+            cached: number(&spent["cache_read_input_tokens"]),
+        };
+        if usage.total() == 0 {
+            continue;
+        }
+        let Some(instant) = crate::clock::instant_from_iso8601(stamp) else {
+            continue;
+        };
+        let day = calendar.day(instant)?;
+        let model = message["model"].as_str().unwrap_or_default();
+        if let Some(id) = message["id"].as_str().filter(|id| !id.is_empty()) {
+            let entry = by_id
+                .entry(id.to_owned())
+                .or_insert_with(|| (day.clone(), model.to_owned(), TokenUsage::default()));
+            entry.0 = day;
+            if !model.is_empty() {
+                entry.1 = model.to_owned();
+            }
+            entry.2.input = entry.2.input.max(usage.input);
+            entry.2.output = entry.2.output.max(usage.output);
+            entry.2.cached = entry.2.cached.max(usage.cached);
+        } else {
+            add_token(&mut days, &day, model, usage);
+        }
+    }
+    for (_, (day, model, usage)) in by_id {
+        add_token(&mut days, &day, &model, usage);
+    }
+    Ok(into_captured(
+        &path.to_string_lossy(),
+        updated_at_ms,
+        size,
+        moments,
+        days,
+    ))
+}
+
+pub(crate) fn spend(
     days: &mut BTreeMap<String, DayBucket>,
     calendar: &mut LocalCalendar,
     stamp: &str,
@@ -510,8 +655,21 @@ fn spend(
         return Ok(());
     };
     let day = calendar.day(instant)?;
+    add_token(days, &day, model, usage);
+    Ok(())
+}
+
+pub(crate) fn add_token(
+    days: &mut BTreeMap<String, DayBucket>,
+    day: &str,
+    model: &str,
+    usage: TokenUsage,
+) {
+    if usage.total() == 0 {
+        return;
+    }
     let held = days
-        .entry(day.clone())
+        .entry(day.to_owned())
         .or_insert_with(|| DayBucket::new(day))
         .tokens
         .entry(model_name(model))
@@ -519,7 +677,6 @@ fn spend(
     held.input += usage.input;
     held.output += usage.output;
     held.cached += usage.cached;
-    Ok(())
 }
 
 /// What to file usage under when the agent did not name a model.
@@ -528,7 +685,7 @@ fn spend(
 /// the model, which is the truthful answer to what was asked for even though it
 /// is not the name of a model. It is kept as it was reported; inventing a name
 /// would be worse than an unhelpful one.
-fn model_name(reported: &str) -> String {
+pub(crate) fn model_name(reported: &str) -> String {
     if reported.is_empty() {
         "unnamed".to_owned()
     } else {
@@ -536,7 +693,7 @@ fn model_name(reported: &str) -> String {
     }
 }
 
-fn number(value: &Value) -> u64 {
+pub(crate) fn number(value: &Value) -> u64 {
     value.as_u64().unwrap_or_default()
 }
 
@@ -555,7 +712,7 @@ fn model_of(line: &str) -> Option<String> {
 }
 
 /// Reads `"name":"value"` out of a line, allowing the spacing a writer may add.
-fn field(line: &str, name: &str) -> Option<String> {
+pub(crate) fn field(line: &str, name: &str) -> Option<String> {
     let key = format!("\"{name}\"");
     let at = line.find(&key)? + key.len();
     let rest = line[at..].trim_start();
@@ -575,7 +732,7 @@ fn field(line: &str, name: &str) -> Option<String> {
 /// One agent files sessions by date and the other by project, so the depth is
 /// not the same between them and neither is worth knowing: a transcript is a
 /// transcript wherever it sits.
-fn transcripts(root: &Path) -> Result<Vec<PathBuf>, CollectError> {
+pub(crate) fn transcripts(root: &Path) -> Result<Vec<PathBuf>, CollectError> {
     if !root.is_dir() {
         return Ok(Vec::new());
     }
@@ -610,38 +767,33 @@ fn transcripts(root: &Path) -> Result<Vec<PathBuf>, CollectError> {
 /// the limit is drained and dropped: it cannot hold anything wanted, and holding
 /// it would make this reader's memory depend on the largest file some agent once
 /// touched.
-fn lines(path: &Path) -> Result<impl Iterator<Item = String> + use<>, CollectError> {
+pub(crate) fn lines(path: &Path) -> Result<impl Iterator<Item = String> + use<>, CollectError> {
+    Ok(lines_prefixed(path)?.filter_map(|(line, overran)| (!overran).then_some(line)))
+}
+
+pub(crate) fn lines_prefixed(
+    path: &Path,
+) -> Result<impl Iterator<Item = (String, bool)> + use<>, CollectError> {
     let file = File::open(path).map_err(|error| CollectError::Unreadable {
         path: path.to_path_buf(),
         message: error.to_string(),
     })?;
     let mut reader = BufReader::new(file);
-    let mut held = String::new();
+    let mut held = Vec::new();
     Ok(std::iter::from_fn(move || {
-        loop {
-            held.clear();
-            let kept = read_bounded(&mut reader, &mut held)?;
-            if kept {
-                return Some(std::mem::take(&mut held));
-            }
-        }
+        held.clear();
+        let overran = read_prefix(&mut reader, &mut held)?;
+        let text = String::from_utf8_lossy(&held).into_owned();
+        Some((text, overran))
     }))
 }
 
-/// Reads one line, keeping at most `LINE_LIMIT` of it.
-///
-/// Returns whether the line was short enough to be worth returning, or `None` at
-/// the end of the file. An over-long line is still consumed to its end, since the
-/// next line has to start in the right place.
-fn read_bounded(reader: &mut impl BufRead, into: &mut String) -> Option<bool> {
+fn read_prefix(reader: &mut impl BufRead, into: &mut Vec<u8>) -> Option<bool> {
     let mut room = LINE_LIMIT;
     let mut overran = false;
     loop {
         let available = match reader.fill_buf() {
-            // The end of the file. A last line with no newline after it still
-            // counts, and so does an over-long one, which reports itself as
-            // dropped rather than as the end.
-            Ok([]) => return (!into.is_empty() || overran).then_some(!overran),
+            Ok([]) => return (!into.is_empty() || overran).then_some(overran),
             Ok(bytes) => bytes,
             Err(_) => return None,
         };
@@ -651,16 +803,18 @@ fn read_bounded(reader: &mut impl BufRead, into: &mut String) -> Option<bool> {
         };
         let taken = chunk.len();
         if taken > room {
+            if room > 0 {
+                into.extend_from_slice(&chunk[..room]);
+                room = 0;
+            }
             overran = true;
-            into.clear();
-            room = 0;
         } else {
-            into.push_str(&String::from_utf8_lossy(chunk));
+            into.extend_from_slice(chunk);
             room -= taken;
         }
         reader.consume(done.unwrap_or(taken));
         if done.is_some() {
-            return Some(!overran);
+            return Some(overran);
         }
     }
 }
@@ -712,7 +866,7 @@ mod index_tests {
 
     fn input_tokens(home: &Path) -> u64 {
         let mut days = BTreeMap::new();
-        read(home, &home.join("state"), &mut days).expect("index should be readable");
+        read(home, &home.join("state"), None, &mut days).expect("index should be readable");
         days.values()
             .flat_map(|day| day.tokens.values())
             .map(|usage| usage.input)
@@ -769,7 +923,7 @@ mod index_tests {
         write_session(&home.join(".codex/sessions/one.jsonl"), 50);
 
         let mut days = BTreeMap::new();
-        let error = match read(&home, &home.join("state"), &mut days) {
+        let error = match read(&home, &home.join("state"), None, &mut days) {
             Err(error) => error,
             Ok(_) => panic!("a schema the collector does not know should fail the run"),
         };
@@ -801,7 +955,7 @@ mod index_tests {
         index(&home, &[(&path, 1)]);
 
         let mut days = BTreeMap::new();
-        let moments = read(&home, &home.join("state"), &mut days).unwrap();
+        let moments = read(&home, &home.join("state"), None, &mut days).unwrap();
 
         assert_eq!(moments.len(), 3);
         assert_eq!(moments[0].second + 30, moments[1].second);

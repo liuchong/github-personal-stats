@@ -42,7 +42,7 @@ fn codex_event(stamp: &str, input: u64, cached: u64, output: u64) -> String {
 
 fn read(home: &Path) -> BTreeMap<String, DayBucket> {
     let mut days = BTreeMap::new();
-    transcripts::read(home, &home.join("state"), &mut days)
+    transcripts::read(home, &home.join("state"), None, &mut days)
         .expect("a readable record should be read");
     days
 }
@@ -176,4 +176,44 @@ fn a_model_the_agent_did_not_name_is_still_counted() {
     let days = read(&home);
     let day = days.keys().next().expect("one day should be recorded");
     assert_eq!(spent(&days, day, "unnamed"), (100, 10, 0));
+}
+
+#[test]
+fn codex_duplicate_total_token_usage_snapshots_are_not_double_counted() {
+    let home = scratch();
+    write(
+        &transcripts::codex_path(&home).join("2026/08/20/rollout-dup.jsonl"),
+        &[
+            r#"{"timestamp":"2026-08-20T04:00:00.000Z","type":"turn_context","payload":{"model":"gpt-5.6"}}"#,
+            r#"{"timestamp":"2026-08-20T04:00:01.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":500,"cached_input_tokens":400,"output_tokens":30},"total_token_usage":{"input_tokens":500,"cached_input_tokens":400,"output_tokens":30}}}}"#,
+            r#"{"timestamp":"2026-08-20T04:00:02.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":500,"cached_input_tokens":400,"output_tokens":30},"total_token_usage":{"input_tokens":500,"cached_input_tokens":400,"output_tokens":30}}}}"#,
+            r#"{"timestamp":"2026-08-20T04:01:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":200,"cached_input_tokens":100,"output_tokens":10},"total_token_usage":{"input_tokens":700,"cached_input_tokens":500,"output_tokens":40}}}}"#,
+        ],
+    );
+
+    let mut days = BTreeMap::new();
+    let moments = transcripts::read(&home, &home.join("state"), None, &mut days).unwrap();
+    let day = days.keys().next().expect("one day should be recorded");
+    assert_eq!(spent(&days, day, "gpt-5.6"), (200, 40, 500));
+    assert_eq!(moments.len(), 4);
+}
+
+#[test]
+fn claude_deduplicates_streaming_message_ids_and_replays_from_resume_cache() {
+    let home = scratch();
+    let session = transcripts::claude_path(&home).join("a-project/session.jsonl");
+    write(
+        &session,
+        &[
+            r#"{"timestamp":"2026-08-20T04:00:00.000Z","message":{"id":"msg_1","model":"claude-opus-5","usage":{"input_tokens":100,"output_tokens":5,"cache_read_input_tokens":900,"cache_creation_input_tokens":40}}}"#,
+            r#"{"timestamp":"2026-08-20T04:00:02.000Z","message":{"id":"msg_1","model":"claude-opus-5","usage":{"input_tokens":100,"output_tokens":25,"cache_read_input_tokens":900,"cache_creation_input_tokens":40}}}"#,
+        ],
+    );
+
+    let first = read(&home);
+    let day = first.keys().next().expect("one day should be recorded");
+    assert_eq!(spent(&first, day, "claude-opus-5"), (140, 25, 900));
+    let second = read(&home);
+    assert_eq!(first, second);
+    assert!(home.join("state/resume/claude").is_dir());
 }

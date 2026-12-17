@@ -2,19 +2,15 @@
 
 ## Date
 
-2026-09-29
+2026-12-17
 
 ## Project State
 
-Scheduled collection runs the collector as its own process, and that process exits. The terminal session index decides which session files are opened; a session that has not moved is replayed from the state directory. The panel reads the published record. The binaries for this machine are built for aarch64.
+Scheduled collection runs the collector as its own process, and that process exits. The panel reads the published record. In addition to Cursor, Codex, and Claude Code, the collector now supports Pi, OpenCode, and Antigravity (`agy`), supports `--since <YYYY-MM-DD>`, deduplicates Codex repeated `total_token_usage` snapshots and Claude streaming `message.id` entries, and uses per-source resume caches under `<state>/resume/<source>`.
 
 ## Active Task
 
-Add the readers named in `.agents/knowledge/collector-plan.md`, in that order, each with fixtures. Pi is first. Do not publish, and do not change the version.
-
-## Next Safe Task After Commit
-
-OpenCode's session table, recording the growth of its cumulative token columns rather than the totals again.
+Local collector audit and reader expansion completed and verified.
 
 ## Constraints
 

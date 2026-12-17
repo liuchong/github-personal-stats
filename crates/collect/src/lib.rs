@@ -1,8 +1,11 @@
+pub mod antigravity;
 pub mod clock;
 pub mod cursor;
 pub mod error;
 pub mod language;
 pub mod machine;
+pub mod opencode;
+pub mod pi;
 pub mod preferences;
 pub mod presence;
 pub mod pulse;
@@ -84,15 +87,37 @@ pub fn collect(settings: &Settings) -> Result<ActivitySnapshot, CollectError> {
         validate_since(since)?;
     }
     let machine = machine::identity(&settings.state_dir)?;
-    let editor = cursor::read(&cursor::database_path(&settings.home))?;
+    let editor = match cursor::read(&cursor::database_path(&settings.home)) {
+        Ok(reading) => reading,
+        Err(CollectError::NotFound { .. }) => cursor::Reading {
+            days: BTreeMap::new(),
+            moments: Vec::new(),
+        },
+        Err(error) => return Err(error),
+    };
     let mut days: BTreeMap<String, DayBucket> = editor.days;
 
     // Terminal agents keep their own records: tokens nothing else can see, and
     // timestamps for work that never passes through an editor.
     let mut moments = editor.moments;
+    let since = settings.since.as_deref();
     moments.extend(transcripts::read(
         &settings.home,
         &settings.state_dir,
+        since,
+        &mut days,
+    )?);
+    moments.extend(pi::read(
+        &settings.home,
+        &settings.state_dir,
+        since,
+        &mut days,
+    )?);
+    moments.extend(opencode::read(&settings.home, since, &mut days)?);
+    moments.extend(antigravity::read(
+        &settings.home,
+        &settings.state_dir,
+        since,
         &mut days,
     )?);
 

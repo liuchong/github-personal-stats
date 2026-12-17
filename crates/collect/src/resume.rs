@@ -18,7 +18,7 @@ use github_personal_stats_core::TokenUsage;
 
 use crate::error::CollectError;
 
-const MAGIC: &[u8; 8] = b"gpscodex";
+const MAGIC: &[u8; 8] = b"gpsrsum2";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Moment {
@@ -37,13 +37,30 @@ pub(crate) struct TokenRow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Captured {
     pub updated_at_ms: i64,
+    pub size: u64,
     pub path: String,
     pub moments: Vec<Moment>,
     pub tokens: Vec<TokenRow>,
 }
 
-pub(crate) fn directory(state_dir: &Path) -> PathBuf {
-    state_dir.join("resume").join("codex")
+pub(crate) fn directory(state_dir: &Path, source: &str) -> PathBuf {
+    state_dir.join("resume").join(source)
+}
+
+pub(crate) fn file_stamp(path: &Path) -> Option<(i64, u64)> {
+    let metadata = fs::metadata(path).ok()?;
+    let modified = metadata.modified().ok()?;
+    let millis = modified
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_millis() as i64;
+    Some((millis, metadata.len()))
+}
+
+pub(crate) fn since_floor_seconds(since: Option<&str>) -> Option<i64> {
+    let date = since?;
+    let stamp = format!("{date}T00:00:00Z");
+    crate::clock::instant_from_iso8601(&stamp).map(|second| second - 86_400)
 }
 
 pub(crate) fn file_id(path: &str) -> String {
@@ -55,8 +72,8 @@ pub(crate) fn file_id(path: &str) -> String {
     format!("{hash:016x}")
 }
 
-pub(crate) fn load(state_dir: &Path, path: &str) -> Option<Captured> {
-    read_stored(&session_file(state_dir, path)).filter(|captured| captured.path == path)
+pub(crate) fn load(state_dir: &Path, source: &str, path: &str) -> Option<Captured> {
+    read_stored(&session_file(state_dir, source, path)).filter(|captured| captured.path == path)
 }
 
 pub(crate) fn read_stored(path: &Path) -> Option<Captured> {
@@ -64,10 +81,14 @@ pub(crate) fn read_stored(path: &Path) -> Option<Captured> {
     decode(&bytes)
 }
 
-pub(crate) fn store(state_dir: &Path, captured: &Captured) -> Result<(), CollectError> {
-    let directory = directory(state_dir);
+pub(crate) fn store(
+    state_dir: &Path,
+    source: &str,
+    captured: &Captured,
+) -> Result<(), CollectError> {
+    let directory = directory(state_dir, source);
     fs::create_dir_all(&directory).map_err(|error| unwritable(&directory, error))?;
-    let destination = session_file(state_dir, &captured.path);
+    let destination = session_file(state_dir, source, &captured.path);
     let temporary = directory.join(format!(".{}.tmp", file_id(&captured.path)));
     {
         let mut file = File::create(&temporary).map_err(|error| unwritable(&temporary, error))?;
@@ -80,8 +101,12 @@ pub(crate) fn store(state_dir: &Path, captured: &Captured) -> Result<(), Collect
 
 /// Drops contributions whose session is no longer in the index. A file left
 /// behind would keep counting a session the index has forgotten.
-pub(crate) fn retain(state_dir: &Path, kept: &HashSet<String>) -> Result<(), CollectError> {
-    let directory = directory(state_dir);
+pub(crate) fn retain(
+    state_dir: &Path,
+    source: &str,
+    kept: &HashSet<String>,
+) -> Result<(), CollectError> {
+    let directory = directory(state_dir, source);
     let entries = match fs::read_dir(&directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -103,14 +128,15 @@ pub(crate) fn retain(state_dir: &Path, kept: &HashSet<String>) -> Result<(), Col
     Ok(())
 }
 
-fn session_file(state_dir: &Path, path: &str) -> PathBuf {
-    directory(state_dir).join(format!("{}.bin", file_id(path)))
+fn session_file(state_dir: &Path, source: &str, path: &str) -> PathBuf {
+    directory(state_dir, source).join(format!("{}.bin", file_id(path)))
 }
 
 fn encode(captured: &Captured) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(MAGIC);
     write_i64(&mut out, captured.updated_at_ms);
+    write_u64(&mut out, captured.size);
     write_str(&mut out, &captured.path);
     write_u32(&mut out, captured.moments.len() as u32);
     for moment in &captured.moments {
@@ -135,6 +161,7 @@ fn decode(bytes: &[u8]) -> Option<Captured> {
         return None;
     }
     let updated_at_ms = cursor.i64()?;
+    let size = cursor.u64()?;
     let path = cursor.string()?;
     let moment_count = cursor.u32()?;
     let mut moments = Vec::with_capacity(moment_count as usize);
@@ -160,6 +187,7 @@ fn decode(bytes: &[u8]) -> Option<Captured> {
     }
     cursor.done().then_some(Captured {
         updated_at_ms,
+        size,
         path,
         moments,
         tokens,
@@ -252,6 +280,7 @@ mod tests {
     fn sample() -> Captured {
         Captured {
             updated_at_ms: 1_700_000_000_000,
+            size: 42,
             path: "/tmp/sessions/one.jsonl".to_owned(),
             moments: vec![Moment {
                 second: 1_700_000_000,
@@ -274,39 +303,39 @@ mod tests {
     fn a_stored_session_roundtrips_and_a_different_path_does_not_read_it() {
         let state = scratch();
         let captured = sample();
-        store(&state, &captured).unwrap();
+        store(&state, "codex", &captured).unwrap();
 
-        assert_eq!(load(&state, &captured.path), Some(captured));
-        assert_eq!(load(&state, "/tmp/sessions/other.jsonl"), None);
+        assert_eq!(load(&state, "codex", &captured.path), Some(captured));
+        assert_eq!(load(&state, "codex", "/tmp/sessions/other.jsonl"), None);
     }
 
     #[test]
     fn a_truncated_file_is_not_a_session() {
         let state = scratch();
         let captured = sample();
-        store(&state, &captured).unwrap();
-        let path = session_file(&state, &captured.path);
+        store(&state, "codex", &captured).unwrap();
+        let path = session_file(&state, "codex", &captured.path);
         let bytes = fs::read(&path).unwrap();
         fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
 
-        assert_eq!(load(&state, &captured.path), None);
+        assert_eq!(load(&state, "codex", &captured.path), None);
     }
 
     #[test]
     fn sessions_the_index_dropped_are_removed() {
         let state = scratch();
-        store(&state, &sample()).unwrap();
+        store(&state, "codex", &sample()).unwrap();
         let mut other = sample();
         other.path = "/tmp/sessions/two.jsonl".to_owned();
-        store(&state, &other).unwrap();
+        store(&state, "codex", &other).unwrap();
 
         let mut kept = HashSet::new();
         kept.insert(file_id(&other.path));
-        retain(&state, &kept).unwrap();
+        retain(&state, "codex", &kept).unwrap();
 
-        assert_eq!(load(&state, &sample().path), None);
+        assert_eq!(load(&state, "codex", &sample().path), None);
         assert_eq!(
-            load(&state, &other.path).map(|held| held.path),
+            load(&state, "codex", &other.path).map(|held| held.path),
             Some(other.path)
         );
     }

@@ -465,3 +465,16 @@ popped, restoring `time.agent` recording alongside tokens. Added `--since
 and daemon so incremental runs on a migrated or partial workspace only publish
 days on or after the chosen cutoff date without rewriting older published
 history.
+
+## [2026-12-17] collector | audit existing readers and add Pi, OpenCode, and Antigravity
+
+Audited Cursor, Codex, and Claude Code readers: tolerated a missing Cursor
+tracking database as empty instead of failing collection, deduplicated
+consecutive identical non-zero Codex `total_token_usage` snapshots while keeping
+moments, added `message.id` max-deduplication and `resume/claude` caching for
+Claude Code, and parameterized `<state>/resume/<source>` with size stamps and
+`since` floor cutoffs. Added readers and fixtures for Pi (`~/.pi/agent/sessions`),
+OpenCode (`session_message` with `message` table fallback in
+`~/.local/share/opencode/opencode.db`), and Antigravity (`PLANNER_RESPONSE`,
+inherited `CHECKPOINT`, and over-cap header extraction in
+`~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl`).

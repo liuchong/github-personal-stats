@@ -169,9 +169,10 @@ What is read:
   Cursor keeps a record of the code it wrote at
   ~/.cursor/ai-tracking/ai-code-tracking.db. Committed lines come from its own
   per-commit scoring, and generated lines, models and languages from the
-  timestamps on the code it produced. Codex and Claude Code keep transcripts of
-  their sessions, which give tokens and the times they were working. Editor time
-  comes from the pulse journal that editor plugins write through the daemon.
+  timestamps on the code it produced. Codex, Claude Code, Pi, OpenCode and
+  Antigravity keep transcripts or session stores, which give tokens and the
+  times they were working. Editor time comes from the pulse journal that editor
+  plugins write through the daemon.
 
 How time is counted:
   Every timestamped moment from every agent goes into one timeline, and a gap of

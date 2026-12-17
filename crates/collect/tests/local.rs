@@ -250,3 +250,32 @@ fn collect_with_since_drops_days_before_the_cutoff() {
     assert_eq!(dates, ["2026-12-10"]);
     assert_eq!(snapshot.days[0].measure("agent").seconds, 120);
 }
+
+#[test]
+fn collect_succeeds_without_a_cursor_database() {
+    let root = scratch("no-cursor");
+    let codex_file = transcripts::codex_path(&root).join("2026/12/session.jsonl");
+    fs::create_dir_all(codex_file.parent().unwrap()).unwrap();
+    fs::write(
+        &codex_file,
+        concat!(
+            r#"{"timestamp":"2026-12-10T04:00:00.000Z","type":"turn_context","payload":{"model":"gpt"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-12-10T04:01:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":50,"cached_input_tokens":0,"output_tokens":5}}}}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+
+    let settings = Settings {
+        home: root.clone(),
+        state_dir: root.join("state"),
+        snapshot: root.join("record"),
+        idle_timeout_seconds: 300,
+        since: None,
+    };
+
+    let snapshot = collect(&settings).expect("missing Cursor DB should not abort collection");
+    assert_eq!(snapshot.days.len(), 1);
+    assert_eq!(snapshot.days[0].date, "2026-12-10");
+}
