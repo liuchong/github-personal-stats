@@ -52,6 +52,10 @@ fn run() -> Result<(), Box<dyn Error>> {
     // only the state directory, which is settled before anything else is read.
     let prefs = Preferences::load(&state_dir);
 
+    let since = chosen(&args, &prefs, "--since")
+        .map(|value| github_personal_stats_collect::validate_since(&value))
+        .transpose()?;
+
     let settings = Settings {
         snapshot: chosen(&args, &prefs, "--output")
             .map(PathBuf::from)
@@ -64,6 +68,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             1,
             180,
         )? * 60,
+        since,
         state_dir,
         home,
     };
@@ -262,7 +267,14 @@ fn forwarded(args: &[String], settings: &Settings) -> Result<Vec<String>, Box<dy
         (settings.idle_timeout_seconds / 60).to_string(),
     ];
 
-    for name in ["--addr", "--interval", "--sink", "--branch", "--origin"] {
+    for name in [
+        "--addr",
+        "--interval",
+        "--sink",
+        "--branch",
+        "--origin",
+        "--since",
+    ] {
         if let Some(value) = option(args, name) {
             forwarded.push(name.to_owned());
             forwarded.push(value);
@@ -351,6 +363,7 @@ OPTIONS
     without the dashes, instead of repeated. A flag overrides the file.
     --idle-timeout <min>  A gap longer than this ends a session rather than
                           counting as time worked. Default {DEFAULT_IDLE_TIMEOUT_MINUTES}.
+    --since <YYYY-MM-DD>  Only publish days on or after this local date.
     --output <path>       Directory to grow the record in. Default <state>/{DEFAULT_SNAPSHOT}.
     --state <path>        Where the machine id, the token and the pulse journal
                           live. Defaults to the XDG state directory.

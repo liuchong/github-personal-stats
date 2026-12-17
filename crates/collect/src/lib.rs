@@ -29,6 +29,44 @@ pub struct Settings {
     /// here, and one file per day inside that.
     pub snapshot: PathBuf,
     pub idle_timeout_seconds: i64,
+    pub since: Option<String>,
+}
+
+pub fn validate_since(value: &str) -> Result<String, CollectError> {
+    let bytes = value.as_bytes();
+    let valid_shape = bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| matches!(index, 4 | 7) || byte.is_ascii_digit());
+    if valid_shape {
+        let year: i64 = value[0..4].parse().unwrap_or(0);
+        let month: u32 = value[5..7].parse().unwrap_or(0);
+        let day: u32 = value[8..10].parse().unwrap_or(0);
+        let max_day = days_in_month(year, month);
+        if (1..=12).contains(&month) && (1..=max_day).contains(&day) {
+            return Ok(value.to_owned());
+        }
+    }
+    Err(CollectError::Rejected {
+        message: format!("--since wants YYYY-MM-DD, not {value:?}"),
+    })
+}
+
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
+
+fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
 }
 
 /// Reads what the local sources say right now.
@@ -42,6 +80,9 @@ pub struct Settings {
 /// Keeping the two apart is what makes a reading safe to take at any time: it
 /// cannot shrink a record it never opened.
 pub fn collect(settings: &Settings) -> Result<ActivitySnapshot, CollectError> {
+    if let Some(since) = settings.since.as_deref() {
+        validate_since(since)?;
+    }
     let machine = machine::identity(&settings.state_dir)?;
     let editor = cursor::read(&cursor::database_path(&settings.home))?;
     let mut days: BTreeMap<String, DayBucket> = editor.days;
@@ -79,6 +120,10 @@ pub fn collect(settings: &Settings) -> Result<ActivitySnapshot, CollectError> {
             .entry(date.clone())
             .or_insert_with(|| DayBucket::new(&date))
             .measure_mut(MEASURE_EDITOR) = present;
+    }
+
+    if let Some(since) = settings.since.as_deref() {
+        days.retain(|date, _| date.as_str() >= since);
     }
 
     let mut snapshot = ActivitySnapshot::new(machine, clock::utc_timestamp(clock::now()));

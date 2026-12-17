@@ -31,6 +31,7 @@ fn daemon(root: &Path) -> Daemon {
             state_dir: root.join("state"),
             snapshot,
             idle_timeout_seconds: 300,
+            since: None,
         },
         sink,
     )
@@ -306,6 +307,7 @@ fn a_rebuild_is_the_collector_process_and_not_a_scan_in_this_one() {
             state_dir: root.join("state"),
             snapshot,
             idle_timeout_seconds: 300,
+            since: None,
         },
         sink,
         script,
@@ -322,6 +324,50 @@ fn a_rebuild_is_the_collector_process_and_not_a_scan_in_this_one() {
     assert!(args.contains("--home\n"), "{args}");
     assert!(args.contains("--no-push\n"), "{args}");
     assert!(!args.contains("--recount"), "{args}");
+}
+
+#[test]
+fn a_rebuild_forwards_since_when_configured() {
+    let root = scratch("rebuild-since");
+    let script = root.join("collect.sh");
+    let recorded = root.join("args");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\necho \"1 days recorded as m-abc through {}\"\n",
+            recorded.display(),
+            root.join("record").display()
+        ),
+    )
+    .unwrap();
+    let mut permissions = fs::metadata(&script).unwrap().permissions();
+    use std::os::unix::fs::PermissionsExt;
+    permissions.set_mode(0o755);
+    fs::set_permissions(&script, permissions).unwrap();
+
+    let snapshot = root.join("record");
+    let sink: Box<dyn Sink + Send + Sync> = Box::new(FileSink {
+        path: snapshot.clone(),
+    });
+    let daemon = Daemon::with_collector(
+        Settings {
+            home: root.clone(),
+            state_dir: root.join("state"),
+            snapshot,
+            idle_timeout_seconds: 300,
+            since: Some("2026-12-08".to_owned()),
+        },
+        sink,
+        script,
+        Vec::new(),
+    )
+    .expect("a daemon should start against a scratch directory");
+
+    let answer = daemon.answer(&request("POST", "/v1/collect", Some(daemon.token()), ""));
+
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    let args = fs::read_to_string(recorded).unwrap();
+    assert!(args.contains("--since\n2026-12-08\n"), "{args}");
 }
 
 #[test]
@@ -344,6 +390,7 @@ fn a_collector_that_fails_is_reported_rather_than_treated_as_a_record() {
             state_dir: root.join("state"),
             snapshot,
             idle_timeout_seconds: 300,
+            since: None,
         },
         sink,
         script,

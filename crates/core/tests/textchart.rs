@@ -718,7 +718,7 @@ fn lines_whose_language_went_unrecorded_are_named_rather_than_dropped() {
         &[day],
         ActivityMeasure::new(MEASURE_AGENT),
         [ActivitySpan::Days(30), ActivitySpan::All],
-        None,
+        Some("2026-08-20"),
         12,
         &[],
     );
@@ -764,7 +764,7 @@ fn a_time_block_divides_its_bars_by_who_spent_the_time() {
         &[day],
         ActivityMeasure::new(MEASURE_AGENT),
         [ActivitySpan::Days(30), ActivitySpan::All],
-        None,
+        Some("2026-08-20"),
         12,
         &[],
     );
@@ -796,7 +796,7 @@ fn time_from_a_source_that_names_no_author_is_drawn_in_one_piece() {
         &[day],
         ActivityMeasure::new(MEASURE_IMPORTED),
         [ActivitySpan::Days(30), ActivitySpan::All],
-        None,
+        Some("2026-08-20"),
         12,
         &[],
     );
@@ -831,7 +831,7 @@ fn a_block_of_hours_can_say_who_wrote_each_languages_lines() {
         &[day],
         ActivityMeasure::new(MEASURE_AGENT),
         [ActivitySpan::Days(30), ActivitySpan::All],
-        None,
+        Some("2026-08-20"),
         12,
         &[],
     );
@@ -863,7 +863,7 @@ fn a_block_of_lines_says_the_share_without_naming_lines_again() {
         &[day],
         ActivityMeasure::new(MEASURE_AGENT),
         [ActivitySpan::Days(30), ActivitySpan::All],
-        None,
+        Some("2026-08-20"),
         12,
         &[],
     );
@@ -893,7 +893,7 @@ fn a_column_no_row_fills_is_not_drawn() {
         &[day],
         ActivityMeasure::new(MEASURE_AGENT),
         [ActivitySpan::Days(30), ActivitySpan::All],
-        None,
+        Some("2026-08-20"),
         12,
         &[],
     );

@@ -44,11 +44,16 @@ fn run() -> Result<(), Box<dyn Error>> {
     // only the state directory, which is settled before anything else is read.
     let prefs = Preferences::load(&state_dir);
 
+    let since = chosen(&args, &prefs, "--since")
+        .map(|value| github_personal_stats_collect::validate_since(&value))
+        .transpose()?;
+
     let settings = Settings {
         snapshot: chosen(&args, &prefs, "--output")
             .map(PathBuf::from)
             .unwrap_or_else(|| state_dir.join(DEFAULT_SNAPSHOT)),
         idle_timeout_seconds: idle_timeout(&args, &prefs)?,
+        since,
         state_dir,
         home,
     };
@@ -147,6 +152,7 @@ Options:
   --branch <name>          Branch to push to (default: master)
   --no-push                Commit locally without pushing
   --idle-timeout <minutes> Gap that ends a working stretch (default: {DEFAULT_IDLE_TIMEOUT_MINUTES})
+  --since <YYYY-MM-DD>     Only publish days on or after this local date
   --recount                Replace the hours and lines already recorded for the
                            days this run can see, instead of keeping whichever
                            reading was larger. For when the counting itself

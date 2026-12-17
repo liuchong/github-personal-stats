@@ -5,10 +5,11 @@
 use std::{fs, path::PathBuf};
 
 use github_personal_stats_collect::{
-    clock,
+    CollectError, Settings, clock, collect, cursor,
     machine::{identity, state_directory},
-    presence,
+    presence, transcripts, validate_since,
 };
+use rusqlite::Connection;
 
 fn scratch(name: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("gps-local-{name}-{}", std::process::id()));
@@ -168,4 +169,84 @@ fn the_most_recent_announcement_is_read_first() {
 
     assert_eq!(announced[0].editor, "new");
     assert_eq!(announced[1].editor, "old");
+}
+
+#[test]
+fn validate_since_accepts_calendar_dates_and_rejects_malformed_ones() {
+    assert_eq!(validate_since("2026-12-08").unwrap(), "2026-12-08");
+    assert_eq!(validate_since("2024-02-29").unwrap(), "2024-02-29");
+
+    for bad in [
+        "",
+        "2026-12-8",
+        "2026/12/08",
+        "2026-00-01",
+        "2026-13-01",
+        "2026-02-29",
+        "2026-04-31",
+        "2026-12-00",
+    ] {
+        assert!(
+            matches!(validate_since(bad), Err(CollectError::Rejected { .. })),
+            "{bad:?} should be rejected"
+        );
+    }
+}
+
+#[test]
+fn collect_with_since_drops_days_before_the_cutoff() {
+    let root = scratch("since-cutoff");
+    let db = cursor::database_path(&root);
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let connection = Connection::open(&db).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE scored_commits (
+                commitHash TEXT, commitDate TEXT,
+                tabLinesAdded INTEGER, tabLinesDeleted INTEGER,
+                composerLinesAdded INTEGER, composerLinesDeleted INTEGER,
+                humanLinesAdded INTEGER, humanLinesDeleted INTEGER,
+                blankLinesAdded INTEGER, blankLinesDeleted INTEGER,
+                linesAdded INTEGER, linesDeleted INTEGER
+             );
+             CREATE TABLE ai_code_hashes (
+                createdAt INTEGER, source TEXT, model TEXT,
+                fileExtension TEXT, requestId TEXT, fileName TEXT
+             );",
+        )
+        .unwrap();
+
+    let codex_file = transcripts::codex_path(&root).join("2026/12/session.jsonl");
+    fs::create_dir_all(codex_file.parent().unwrap()).unwrap();
+    fs::write(
+        &codex_file,
+        concat!(
+            r#"{"timestamp":"2026-12-06T04:00:00.000Z","type":"turn_context","payload":{"model":"gpt"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-12-06T04:01:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":10}}}}"#,
+            "\n",
+            r#"{"timestamp":"2026-12-10T04:00:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":200,"cached_input_tokens":0,"output_tokens":20}}}}"#,
+            "\n",
+            r#"{"timestamp":"2026-12-10T04:02:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":50,"cached_input_tokens":0,"output_tokens":5}}}}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+
+    let settings = Settings {
+        home: root.clone(),
+        state_dir: root.join("state"),
+        snapshot: root.join("record"),
+        idle_timeout_seconds: 300,
+        since: Some("2026-12-08".to_owned()),
+    };
+
+    let snapshot = collect(&settings).expect("collection with --since should succeed");
+    let dates = snapshot
+        .days
+        .iter()
+        .map(|day| day.date.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(dates, ["2026-12-10"]);
+    assert_eq!(snapshot.days[0].measure("agent").seconds, 120);
 }

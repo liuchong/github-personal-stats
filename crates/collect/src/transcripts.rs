@@ -306,12 +306,11 @@ fn capture_file(
 }
 
 fn collapse_same_second(moments: &mut Vec<Event>) {
-    let Some(latest) = moments.last() else {
+    if moments.len() < 2 {
         return;
-    };
-    let Some(earlier) = moments.get(moments.len().saturating_sub(2)) else {
-        return;
-    };
+    }
+    let latest = &moments[moments.len() - 1];
+    let earlier = &moments[moments.len() - 2];
     let same_second = latest.second == earlier.second;
     let same_model = latest.languages.first().map(|part| part.model.as_str())
         == earlier.languages.first().map(|part| part.model.as_str());
@@ -779,5 +778,41 @@ mod index_tests {
             "{error}"
         );
         assert!(days.is_empty());
+    }
+
+    #[test]
+    fn indexed_codex_sessions_keep_moments_across_seconds_and_collapse_same_second() {
+        let home = scratch();
+        let path = home.join("timed.jsonl");
+        fs::write(
+            &path,
+            concat!(
+                r#"{"timestamp":"2026-08-20T04:00:00.000Z","type":"turn_context","payload":{"model":"gpt"}}"#,
+                "\n",
+                r#"{"timestamp":"2026-08-20T04:00:30.000Z","type":"event_msg","payload":{"type":"assistant"}}"#,
+                "\n",
+                r#"{"timestamp":"2026-08-20T04:00:30.500Z","type":"event_msg","payload":{"type":"assistant"}}"#,
+                "\n",
+                r#"{"timestamp":"2026-08-20T04:01:30.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":10,"cached_input_tokens":0,"output_tokens":1},"total_token_usage":{"input_tokens":0,"cached_input_tokens":0,"output_tokens":0}}}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        index(&home, &[(&path, 1)]);
+
+        let mut days = BTreeMap::new();
+        let moments = read(&home, &home.join("state"), &mut days).unwrap();
+
+        assert_eq!(moments.len(), 3);
+        assert_eq!(moments[0].second + 30, moments[1].second);
+        assert_eq!(moments[0].second + 90, moments[2].second);
+        let accumulated = crate::sessions::accumulate(&moments, 300);
+        assert_eq!(
+            accumulated
+                .values()
+                .map(|bucket| bucket.seconds)
+                .sum::<u64>(),
+            90
+        );
     }
 }

@@ -455,3 +455,13 @@ directory, and a day is still the sum of every session. An index that does not
 have the expected table fails the run instead of falling back to a full walk.
 `cargo test` for the collector and the daemon passed, and clippy is clean on
 both.
+
+## [2026-12-17] collector | preserve indexed moments and support --since cutoff
+
+Fixed `collapse_same_second` in `crates/collect/src/transcripts.rs` so the
+first moment in an indexed Codex session is not compared against itself and
+popped, restoring `time.agent` recording alongside tokens. Added `--since
+<YYYY-MM-DD>` (`since = YYYY-MM-DD` in `<state>/config`) across the collector
+and daemon so incremental runs on a migrated or partial workspace only publish
+days on or after the chosen cutoff date without rewriting older published
+history.

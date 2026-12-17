@@ -76,6 +76,8 @@ fn cli_updates_marked_readme_section() {
             "activity",
             "--activity-record",
             record.to_str().unwrap(),
+            "--activity-as-of",
+            "2026-08-20",
         ])
         .status()
         .unwrap();
@@ -369,6 +371,8 @@ fn cli_reports_missing_readme_section_marker() {
             target.to_str().unwrap(),
             "--activity-record",
             record.to_str().unwrap(),
+            "--activity-as-of",
+            "2026-08-20",
         ])
         .output()
         .unwrap();
@@ -642,6 +646,8 @@ fn an_activity_card_is_drawn_from_the_record() {
             fixture.to_str().unwrap(),
             "--activity-record",
             record.to_str().unwrap(),
+            "--activity-as-of",
+            "2026-08-20",
             "--width",
             "760",
             "--height",
@@ -680,6 +686,8 @@ fn an_activity_card_asks_github_for_nothing() {
             "activity",
             "--activity-record",
             record.to_str().unwrap(),
+            "--activity-as-of",
+            "2026-08-20",
             "--width",
             "275",
             "--height",

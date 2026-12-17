@@ -232,7 +232,8 @@ impl Daemon {
     }
 
     fn run_collector(&self) -> Result<CollectedReport, String> {
-        let output = Command::new(&self.collector)
+        let mut command = Command::new(&self.collector);
+        command
             .arg("--state")
             .arg(&self.settings.state_dir)
             .arg("--home")
@@ -240,7 +241,11 @@ impl Daemon {
             .arg("--output")
             .arg(&self.settings.snapshot)
             .arg("--idle-timeout")
-            .arg((self.settings.idle_timeout_seconds / 60).to_string())
+            .arg((self.settings.idle_timeout_seconds / 60).to_string());
+        if let Some(since) = &self.settings.since {
+            command.arg("--since").arg(since);
+        }
+        let output = command
             .args(&self.collect_args)
             .stdin(Stdio::null())
             .output()
