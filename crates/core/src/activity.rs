@@ -33,6 +33,8 @@ pub const UNKNOWN_LANGUAGE: &str = "";
 pub fn language_label(name: &str) -> &str {
     if name == UNKNOWN_LANGUAGE {
         "unknown"
+    } else if let Some(language) = crate::custom_languages::custom_language_by_name(name) {
+        language.display_name
     } else {
         name
     }

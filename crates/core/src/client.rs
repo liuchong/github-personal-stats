@@ -10,6 +10,77 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct RepositoryTree {
+    pub(crate) truncated: bool,
+    pub(crate) tree: Vec<TreeEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct TreeEntry {
+    path: String,
+    #[serde(rename = "type")]
+    kind: String,
+    size: Option<u64>,
+}
+
+pub(crate) fn custom_language_bytes(
+    tree: RepositoryTree,
+) -> Result<BTreeMap<String, u64>, GithubStatsError> {
+    if tree.truncated {
+        return Err(GithubStatsError::InvalidResponse {
+            message: "custom language repository tree was truncated".to_owned(),
+        });
+    }
+    let mut sizes = BTreeMap::new();
+    for entry in tree.tree {
+        if entry.kind != "blob"
+            || entry
+                .path
+                .split('/')
+                .any(|part| matches!(part, "dist" | "target" | "node_modules" | "vendor"))
+        {
+            continue;
+        }
+        let extension = Path::new(&entry.path)
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default();
+        if let Some(language) = crate::custom_languages::custom_language_by_extension(extension) {
+            let size = entry
+                .size
+                .ok_or_else(|| GithubStatsError::InvalidResponse {
+                    message: "custom language blob is missing its size".to_owned(),
+                })?;
+            *sizes.entry(language.name.to_owned()).or_default() += size;
+        }
+    }
+    Ok(sizes)
+}
+
+pub(crate) fn combine_custom_languages(
+    languages: &mut Vec<RepositoryLanguage>,
+    custom: BTreeMap<String, u64>,
+) {
+    let mut sizes = BTreeMap::new();
+    for language in languages.drain(..) {
+        let name = crate::custom_languages::custom_language_by_name(&language.name)
+            .map(|custom| custom.name.to_owned())
+            .unwrap_or(language.name);
+        *sizes.entry(name).or_insert(0) += language.size;
+    }
+    for (name, size) in custom {
+        let held = sizes.entry(name).or_insert(0);
+        *held = (*held).max(size);
+    }
+    languages.extend(
+        sizes
+            .into_iter()
+            .map(|(name, size)| RepositoryLanguage { name, size }),
+    );
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GithubGraphqlRequest {
@@ -988,5 +1059,50 @@ mod tests {
             repository_commits_url("liuchong/uluru-push", "liuchong@xindong.com"),
             "https://api.github.com/repos/liuchong/uluru-push/commits?author=liuchong%40xindong.com&per_page=1"
         );
+    }
+
+    #[test]
+    fn custom_language_bytes_count_source_blobs_and_reject_incomplete_trees() {
+        let tree: RepositoryTree = serde_json::from_str(
+            r#"{"truncated":false,"tree":[{"path":"src/main.赋","type":"blob","size":20},{"path":"src/main.fu","type":"blob","size":10},{"path":"src/main.eli","type":"blob","size":15},{"path":"src/normal.rs","type":"blob","size":100},{"path":"dist/generated.eli","type":"blob","size":1000},{"path":"src/folder.eli","type":"tree"}]}"#
+        ).unwrap();
+        let custom = custom_language_bytes(tree).unwrap();
+        assert_eq!(custom.get("赋"), Some(&30));
+        assert_eq!(custom.get("Eliscript"), Some(&15));
+        assert_eq!(custom.len(), 2);
+        let mut languages = vec![
+            RepositoryLanguage {
+                name: "Rust".to_owned(),
+                size: 100,
+            },
+            RepositoryLanguage {
+                name: "Fu".to_owned(),
+                size: 5,
+            },
+        ];
+        combine_custom_languages(&mut languages, custom);
+        assert_eq!(languages.len(), 3);
+        assert!(
+            languages
+                .iter()
+                .any(|item| item.name == "赋" && item.size == 30)
+        );
+        assert!(
+            languages
+                .iter()
+                .any(|item| item.name == "Eliscript" && item.size == 15)
+        );
+        assert!(
+            custom_language_bytes(RepositoryTree {
+                truncated: true,
+                tree: vec![]
+            })
+            .is_err()
+        );
+        let missing: RepositoryTree = serde_json::from_str(
+            r#"{"truncated":false,"tree":[{"path":"src/main.eli","type":"blob"}]}"#,
+        )
+        .unwrap();
+        assert!(custom_language_bytes(missing).is_err());
     }
 }

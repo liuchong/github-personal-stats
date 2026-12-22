@@ -8,9 +8,11 @@ use std::{
 
 use github_personal_stats_core::{Author, DayBucket, TokenUsage, UNKNOWN_LANGUAGE};
 use rusqlite::{Connection, OpenFlags};
+use serde_json::Value;
 
 use crate::{
     clock::LocalCalendar,
+    edits,
     error::CollectError,
     resume,
     sessions::{Event, Part},
@@ -149,7 +151,83 @@ pub fn read(
     }
 
     moments.sort_by_key(|moment| moment.second);
+    match read_edits(&connection, floor_ms, &mut calendar, days) {
+        Ok(()) => {}
+        Err(error) if is_busy(&error) => {}
+        Err(error) => return Err(classify_error(&path, error)),
+    }
     Ok(moments)
+}
+
+fn read_edits(
+    connection: &Connection,
+    floor_ms: Option<i64>,
+    calendar: &mut LocalCalendar,
+    days: &mut BTreeMap<String, DayBucket>,
+) -> Result<(), rusqlite::Error> {
+    let query = if has_table(connection, "session_part")?
+        && has_table(connection, "session_message")?
+    {
+        "SELECT p.time_updated, COALESCE(json_extract(m.data, '$.model.id'), json_extract(m.data, '$.modelID'), ''),
+                json_extract(p.data, '$.name'), json_extract(p.data, '$.state.input'),
+                json_extract(p.data, '$.state.metadata')
+         FROM session_part p JOIN session_message m ON p.message_id = m.id
+         WHERE p.type = 'tool' AND m.type = 'assistant'
+           AND (?1 IS NULL OR p.time_updated >= ?1)
+           AND json_extract(p.data, '$.state.status') = 'completed'
+           AND json_extract(p.data, '$.name') IN ('edit', 'write', 'apply_patch')"
+    } else if has_table(connection, "part")? && has_table(connection, "message")? {
+        "SELECT p.time_updated, COALESCE(json_extract(m.data, '$.model.id'), json_extract(m.data, '$.modelID'), ''),
+                json_extract(p.data, '$.tool'), json_extract(p.data, '$.state.input'),
+                json_extract(p.data, '$.state.metadata')
+         FROM part p JOIN message m ON p.message_id = m.id
+         WHERE json_extract(p.data, '$.type') = 'tool' AND json_extract(m.data, '$.role') = 'assistant'
+           AND (?1 IS NULL OR p.time_updated >= ?1)
+           AND json_extract(p.data, '$.state.status') = 'completed'
+           AND json_extract(p.data, '$.tool') IN ('edit', 'write', 'apply_patch')"
+    } else {
+        return Ok(());
+    };
+    let mut statement = connection.prepare(query)?;
+    let rows = statement.query_map([floor_ms], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, Option<String>>(3)?,
+            row.get::<_, Option<String>>(4)?,
+        ))
+    })?;
+    for row in rows {
+        let (timestamp, model, name, input, metadata) = row?;
+        let day = match calendar.day(timestamp / 1000) {
+            Ok(day) => day,
+            Err(_) => continue,
+        };
+        let metadata = metadata
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .unwrap_or_default();
+        if let Some(files) = metadata["files"]
+            .as_array()
+            .filter(|files| !files.is_empty())
+        {
+            for file in files {
+                if let (Some(path), Some(added), Some(deleted)) = (
+                    file["file"].as_str(),
+                    file["additions"].as_u64(),
+                    file["deletions"].as_u64(),
+                ) {
+                    edits::Change::new(path, added, deleted).record(days, &day, &model);
+                }
+            }
+        } else if let Some(change) = input
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .and_then(|input| edits::tool(&name, &input))
+        {
+            change.record(days, &day, &model);
+        }
+    }
+    Ok(())
 }
 
 fn select_query(connection: &Connection) -> Result<Option<&'static str>, rusqlite::Error> {

@@ -258,6 +258,16 @@ fn generated_lines_are_counted_per_model_and_humans_kept_apart() {
     for _ in 0..2 {
         hash(&path, at(0), "human", "", "rs", "r3");
     }
+    hash(&path, at(0), "composer", "gpt-5", "json", "data");
+    written_in(
+        &path,
+        at(0),
+        "composer",
+        "gpt-5",
+        "rs",
+        "generated",
+        "target/generated.rs",
+    );
 
     let days = read(&path, 300).unwrap();
     let day = days.values().next().expect("a day");

@@ -97,6 +97,8 @@ options: --user your-github-login --width 1000 --height 420 --authored-languages
 
 This mode still uses only GitHub API data. It does not clone or check out target repositories. The scope is repository-level: once a repository qualifies through GitHub contribution data, username commits, or a configured email match, its repository language sizes are counted. It does not perform per-line authorship analysis.
 
+Use `--custom-language-repo owner/repository` (repeatable) to supplement GitHub's language data with source byte counts for Fu (`.fu`, `.赋`) and Eliscript (`.eli`). The selected repositories can include organizations. The collector reads these extensions directly and the card uses the corresponding language colors. Generated directories such as `dist`, `target` and `node_modules` are excluded from the tree counts.
+
 Hide languages that should not appear in the card:
 
 ```yaml
@@ -389,7 +391,7 @@ For one profile of 194 repositories, the fetch took seven minutes and the fourte
 tiles drawn from it took a third of a second altogether.
 
 A saved profile holds the answers to the options that shape a fetch, so those
-belong to `fetch`: `--authored-languages`, `--author-email`, and
+belong to `fetch`: `--authored-languages`, `--author-email`, `--custom-language-repo`, and
 `--min-repo-language-share`. Passing one of them to `generate --fixture` is
 refused rather than quietly ignored. Everything about how a card is drawn, and
 `--hide-language`, still applies at render time, so one saved profile serves any
@@ -734,7 +736,7 @@ unnamed           +8,293   #####--------------------    6.91 %
 
 The first line is the period your record actually holds evidence for, which is the one thing none of the figures below can tell you. A month is a month, but a month out of nine years of history and a month out of a fortnight's mean different things, and a total that says `all time` means whatever your record happens to reach back to.
 
-The dates follow what is being counted, not the record's outer edge. Sources keep the three figures for different lengths of time — durations come from transcripts that survive for months, line counts from an editor database that holds a few weeks — so a block of lines opens at the first day with lines rather than at the first day with anything. Where a chart holds several blocks the line covers all of them, which is why a chart pairing hours collected here with hours imported from a tracker you used for years opens at the earliest day any of them knows about. Turn it off with `--activity-dates off`.
+The dates follow the evidence in the displayed window. A breakdown by language, model or author uses the recent window, and a comparison of windows covers both. Sources retain different kinds of data for different lengths of time, so a block of lines opens at the first day with measured line changes. Where a chart holds several blocks, the date line covers all of them. Turn it off with `--activity-dates off`.
 
 Both spans end today by default. To report a period that has already closed, name the day they end on:
 
@@ -750,13 +752,19 @@ Three different things can be counted, they are measured by different means, and
 
 | Value | What it counts | Knows the language | Knows who wrote it |
 | --- | --- | --- | --- |
-| `lines` | Lines the editor watched appear | Yes | Yes |
+| `lines` | Recorded additions and removals | Yes | Partly |
 | `time` | Wall clock while an agent was working | Partly | Yes |
 | `tokens` | Tokens the agents were billed for | No | No |
 
-`lines` is the default because a line is counted rather than inferred. The editor records a row per line as it appears, which is why it can say what language the line was in and which model produced it.
+`lines` counts changes recorded by the editor and successful edits recorded by Codex, Claude Code, Pi, OpenCode and Antigravity. The editor's tracked line inventory provides additions. Agent edit results can also provide removals, and an available diff is preferred to counting the whole file. The language comes from the file extension. Each completed change is attributed to the reporting agent and model when known.
 
-It is also why the figures are additions only, written `+119,979` with nothing after them. A line that was deleted stops having a row, so there is nothing left to count and no removal can be reported. That absence is what the source can see rather than a gap waiting to be filled, and reporting removals honestly would mean watching each edit as it happens, which is the editor plugin's job.
+The figure is a count of observed editing activity. Operations without recorded changes, including arbitrary shell commands, cannot provide reliable line counts. When a write records only the new content, it contributes the lines written and no inferred removals.
+
+The local language map includes Fu and Eliscript. The line counter uses recognised source files and project documentation or configuration, excluding JSON and CSV data, plain text, image and 3D assets, unknown formats, and files in generated or session-record directories. Asset categories remain available for classifying editor activity. After a change to the counting rules, `--recount-lines --since YYYY-MM-DD` replaces line facts for the days the collection reads, including days with no eligible line changes. Other recorded metrics remain intact.
+
+For a compact language breakdown, use `--activity-blocks 'lines/languages,languages=Rust|Go|Python|Eliscript,limit=3,authors=on'`. Only the two largest selected languages have individual rows. All remaining lines contribute to one Other row, keeping the total and percentages complete. The limit includes Other.
+
+Repeat `--language-alias 'Rust=Systems'` to replace a display label on cards or charts. Use the displayed alias in a language selection. Line counts, repository byte sizes, and language colors retain the original language identity.
 
 `unattributed` means what it says and no more: no request accounts for these lines. It is not a count of what you typed, and it deliberately does not claim to be. A formatter reformatting a file, a shell command writing one, a terminal agent editing outside the editor and a person typing all land here identically, because the editor recorded that the lines appeared and nothing recorded what produced them. Only a plugin watching each edit as it happens can honestly say a person typed something.
 
@@ -1004,7 +1012,7 @@ The Emacs mode adds a cutoff there, and this is the only place the two plugins d
 
 In a terminal, that cutoff is the whole test. A tty — and anything under tmux or screen — may never report focus, and Emacs then answers "definitely not focused" for ever, so requiring focus would record a day at the terminal as no work at all. Where focus can be known it is believed; where it cannot, whether Emacs was given anything to do is the only signal there is.
 
-Agent time is measured separately and does not need the plugin at all. Lines an AI wrote, which models wrote them, and the time spent changing code come from the editor's own record of what it generated, which is read directly. This is why each day keeps `editor` and `agent` as two numbers rather than one: they overlap by design, a day can be long in one and empty in the other, and adding them would count neither honestly.
+Agent time is measured separately and does not need the plugin at all. The collector reads the editor database and supported agent transcripts or session databases directly for time, token usage and recorded file changes. Each day keeps `editor` and `agent` as two numbers because they overlap by design.
 
 The practical consequences:
 

@@ -1,6 +1,7 @@
 pub mod antigravity;
 pub mod clock;
 pub mod cursor;
+mod edits;
 pub mod error;
 pub mod language;
 pub mod machine;

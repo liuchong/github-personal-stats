@@ -170,6 +170,10 @@ Add `--hide-language Ruby` when repository-level language data includes language
 
 Add `--min-repo-language-share 2` to ignore languages that make up less than 2% of an individual repository before the global language share is calculated.
 
+Repeat `--custom-language-repo owner/repository` to count Fu and Eliscript source bytes directly from selected GitHub repository trees, including organization repositories.
+
+Use `--language-alias 'Rust=Systems'` to display a different language label while keeping its measured data and color.
+
 ## Documentation
 
 - [Documentation site](https://liuchong.org/github-personal-stats/): the guide as a set of pages, with every card, ring, and palette shown.

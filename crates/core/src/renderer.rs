@@ -263,7 +263,7 @@ fn render_dashboard(
             "{}{}{}{}{}",
             stats_section(stats_area, stats, theme, &config.stat_rows),
             vertical_rule(pad + column + GUTTER / 2, pad + 2, pad + top_height, theme),
-            languages_section(languages_area, languages, theme, config.language_rows),
+            languages_section(languages_area, languages, theme, config),
             horizontal_rule(pad, size.width - pad, split, theme),
             streak_section(
                 streak_area,
@@ -309,12 +309,7 @@ fn render_languages_card(
         config,
         theme,
         title,
-        languages_section(
-            card_area(size, padding(config)),
-            languages,
-            theme,
-            config.language_rows,
-        ),
+        languages_section(card_area(size, padding(config)), languages, theme, config),
     )
 }
 
@@ -680,12 +675,25 @@ fn languages_section(
     area: Rect,
     languages: &[LanguageShare],
     theme: &RenderTheme,
-    rows_wanted: usize,
+    config: &GithubStatsConfig,
 ) -> String {
+    let rows_wanted = config.language_rows;
     let rows = if area.is_narrow() {
-        language_track_rows(area, languages, theme, rows_wanted)
+        language_track_rows(
+            area,
+            languages,
+            theme,
+            rows_wanted,
+            &config.language_aliases,
+        )
     } else {
-        language_columns(area, languages, theme, rows_wanted)
+        language_columns(
+            area,
+            languages,
+            theme,
+            rows_wanted,
+            &config.language_aliases,
+        )
     };
 
     format!(
@@ -708,6 +716,7 @@ fn language_columns(
     languages: &[LanguageShare],
     theme: &RenderTheme,
     rows_wanted: usize,
+    aliases: &crate::custom_languages::LanguageAliases,
 ) -> String {
     let per_column = rows_wanted.div_ceil(2).max(1);
     let column = area.width.saturating_sub(GUTTER) / 2;
@@ -723,7 +732,7 @@ fn language_columns(
             format!(
                 "{}{}{}",
                 language_dot(x + 4, y - 4, 4.0, language, index),
-                text(x + 16, y, 12.0, theme.ink, &language.name),
+                text(x + 16, y, 12.0, theme.ink, aliases.label(&language.name)),
                 text_end(x + column, y, 12.0, theme.muted, &share(language)),
             )
         })
@@ -735,6 +744,7 @@ fn language_track_rows(
     languages: &[LanguageShare],
     theme: &RenderTheme,
     rows_wanted: usize,
+    aliases: &crate::custom_languages::LanguageAliases,
 ) -> String {
     let name_column = (area.width * 28 / 100).clamp(90, 150);
     let track_x = area.x + name_column;
@@ -755,7 +765,13 @@ fn language_track_rows(
             format!(
                 "{}{}{}{}{}",
                 language_dot(area.x + 4, y - 4, 3.5, language, index),
-                text(area.x + 15, y, 11.5, theme.ink, &language.name),
+                text(
+                    area.x + 15,
+                    y,
+                    11.5,
+                    theme.ink,
+                    aliases.label(&language.name)
+                ),
                 rounded_rect(track_x, y - 7, track_width, 4, theme.track),
                 rounded_rect(
                     track_x,
@@ -1695,7 +1711,11 @@ fn activity_tracks(
     let name_column = placed
         .iter()
         .take(rows)
-        .map(|language| ACTIVITY_NAME_LEFT + advance(&language.name, 11.5) + GUTTER / 2)
+        .map(|language| {
+            ACTIVITY_NAME_LEFT
+                + advance(config.language_aliases.label(&language.name), 11.5)
+                + GUTTER / 2
+        })
         .max()
         .unwrap_or(72)
         .clamp(72, room.max(72));
@@ -1737,7 +1757,7 @@ fn activity_tracks(
                     y,
                     11.5,
                     theme.ink,
-                    &language.name
+                    config.language_aliases.label(&language.name)
                 ),
                 rounded_rect(track_x, y - 7, track_width, 4, theme.track),
                 rounded_rect(track_x, y - 7, filled, 4, colour),
@@ -2019,6 +2039,9 @@ fn format_short_date(date: &str) -> String {
 }
 
 fn language_color(name: &str, fallback_index: usize) -> &'static str {
+    if let Some(language) = crate::custom_languages::custom_language_by_name(name) {
+        return language.color;
+    }
     match name {
         "Assembly" => "#6E4C13",
         "C" => "#555555",

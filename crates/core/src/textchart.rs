@@ -14,6 +14,7 @@
 //! rows rather than changing this code.
 
 use std::fmt::Write as _;
+use unicode_width::UnicodeWidthStr;
 
 /// The characters a bar is drawn with.
 ///
@@ -484,7 +485,7 @@ fn lay_out(block: &ChartBlock, style: &ChartStyle) -> String {
                 .filter(|_| !matches!(slots[index].column, Column::Bar))
                 .chain(cells.iter());
             measured
-                .map(|row| row[index].chars().count())
+                .map(|row| row[index].width())
                 .max()
                 .unwrap_or_default()
         })
@@ -522,7 +523,7 @@ fn pad_row(row: &[String], widths: &[usize], slots: &[Slot], drawn: &[usize]) ->
             line.push_str(&" ".repeat(GUTTER));
         }
         let text = &row[index];
-        let pad = widths[index].saturating_sub(text.chars().count());
+        let pad = widths[index].saturating_sub(text.width());
         // Names and bars read left to right; figures line up on their last digit.
         // A summary's note sits in the bar's column and is prose, so it is left
         // aligned for the same reason a name is. A remark is a figure with its

@@ -105,6 +105,7 @@ fn the_chart_dates_itself_unless_told_not_to() {
         let output = Command::new(env!("CARGO_BIN_EXE_github-personal-stats"))
             .args(["chart", "--activity-record"])
             .arg(&record)
+            .args(["--activity-as-of", "2026-08-20"])
             .args(dates)
             .output()
             .unwrap();

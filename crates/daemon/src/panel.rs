@@ -41,7 +41,7 @@ pub fn page(snapshot: &ActivitySnapshot, totals: &ActivityTotals) -> String {
 <section class=\"columns\">\n<div><h2>Languages, by agent time</h2>{agent_languages}</div>\n\
 <div><h2>Languages, by editor time</h2>{editor_languages}</div>\n</section>\n\
 <section class=\"columns\">\n<div><h2>Lines committed</h2>{committed}</div>\n\
-<div><h2>Lines generated in the editor</h2>{generated}</div>\n</section>\n\
+<div><h2>Recorded line changes</h2>{generated}</div>\n</section>\n\
 <section><h2>Models</h2>{models}</section>\n\
 <footer><p>Editor time comes from editor plugins reporting what is being worked \
 on. Agent time comes from the editor's own record of code it generated. They \
@@ -185,7 +185,7 @@ fn generated(totals: &ActivityTotals) -> String {
     rows(&[
         ("Lines", lines.total().to_string()),
         ("By an agent", lines.authors.agent.total().to_string()),
-        ("Not by an agent", lines.authors.human.total().to_string()),
+        ("Unattributed", lines.authors.human.total().to_string()),
         ("AI share", percentage(lines.ai_share_basis_points())),
     ])
 }

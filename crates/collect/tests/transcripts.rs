@@ -217,3 +217,41 @@ fn claude_deduplicates_streaming_message_ids_and_replays_from_resume_cache() {
     assert_eq!(first, second);
     assert!(home.join("state/resume/claude").is_dir());
 }
+
+#[test]
+fn codex_and_claude_count_completed_changes_once() {
+    let home = scratch();
+    let completed = r#"{"timestamp":"2026-12-20T12:01:00Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","id":"patch-1","status":"completed","changes":{"main.rs":{"type":"update","unified_diff":"@@ -1 +1,2 @@\n-old\n+new\n++literal\n"},"new.py":{"type":"add","content":"one\ntwo\n"},"data.json":{"type":"add","content":"one\ntwo\n"},".codex/sessions/old.rs":{"type":"add","content":"one\ntwo\n"},"target/generated.rs":{"type":"add","content":"one\ntwo\n"}}}}}"#;
+    write(
+        &transcripts::codex_path(&home).join("one.jsonl"),
+        &[
+            r#"{"timestamp":"2026-12-20T12:00:00Z","type":"turn_context","payload":{"model":"codex-model"}}"#,
+            completed,
+            completed,
+            r#"{"timestamp":"2026-12-20T12:02:00Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","id":"failed","status":"failed","changes":{"main.rs":{"type":"add","content":"never\n"}}}}}"#,
+        ],
+    );
+    write(
+        &transcripts::claude_path(&home).join("one.jsonl"),
+        &[
+            r#"{"timestamp":"2026-12-20T12:00:00Z","type":"assistant","message":{"model":"claude-model","usage":{},"content":[{"type":"tool_use","id":"edit-1","name":"Edit","input":{"file_path":"file.ts"}}]}}"#,
+            r#"{"timestamp":"2026-12-20T12:01:00Z","type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"edit-1"}]},"toolUseResult":{"filePath":"file.ts","structuredPatch":[{"lines":[" context","-old","+new","+another"]}],"userModified":false}}"#,
+        ],
+    );
+    let first = read(&home);
+    assert_eq!(read(&home), first);
+    let facts: Vec<_> = first.values().flat_map(|day| &day.lines).collect();
+    assert_eq!(facts.len(), 3);
+    for (language, model, added, deleted) in [
+        ("Rust", "codex-model", 2, 1),
+        ("Python", "codex-model", 2, 0),
+        ("TypeScript", "claude-model", 2, 1),
+    ] {
+        assert!(facts.iter().any(|fact| fact.language == language
+            && fact.model == model
+            && fact.added == added
+            && fact.deleted == deleted
+            && fact.author == github_personal_stats_core::Author::Agent));
+    }
+    fs::remove_dir_all(home).unwrap();
+}

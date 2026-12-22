@@ -153,7 +153,7 @@ fn a_language_with_time_is_never_drawn_as_nothing_at_all() {
 }
 
 #[test]
-fn lines_are_split_into_what_was_committed_and_what_the_editor_generated() {
+fn lines_are_split_into_commits_and_recorded_edits() {
     let mut bucket = day("2026-08-24", timing(3_600, 1, &[]), timing(0, 0, &[]));
     bucket.commits.agent_added = 400;
     bucket.commits.tab_added = 50;
@@ -166,7 +166,8 @@ fn lines_are_split_into_what_was_committed_and_what_the_editor_generated() {
     let html = rendered(&snapshot("m-1234abcd", vec![bucket]));
 
     assert!(html.contains("Lines committed"), "{html}");
-    assert!(html.contains("Lines generated in the editor"));
+    assert!(html.contains("Recorded line changes"));
+    assert!(html.contains("Unattributed"));
     assert!(html.contains("claude-opus"));
 }
 

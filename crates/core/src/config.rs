@@ -374,6 +374,8 @@ pub struct GithubStatsConfig {
     pub typeface: Typeface,
     pub language_scope: LanguageScope,
     pub author_emails: Vec<String>,
+    pub custom_language_repositories: Vec<String>,
+    pub language_aliases: crate::custom_languages::LanguageAliases,
     pub hidden_languages: Vec<String>,
     pub min_repo_language_share_basis_points: u32,
     pub heat_ring: HeatRing,
@@ -423,6 +425,8 @@ impl GithubStatsConfig {
             typeface: Typeface::default(),
             language_scope: LanguageScope::Owned,
             author_emails: Vec::new(),
+            custom_language_repositories: Vec::new(),
+            language_aliases: crate::custom_languages::LanguageAliases::default(),
             hidden_languages: Vec::new(),
             min_repo_language_share_basis_points: 0,
             heat_ring: HeatRing::default(),
@@ -648,6 +652,37 @@ impl GithubStatsConfig {
             .filter(|email| !email.is_empty())
             .collect();
         self
+    }
+
+    pub fn with_custom_language_repositories(
+        mut self,
+        repositories: Vec<String>,
+    ) -> Result<Self, GithubStatsError> {
+        let valid_component = |part: &str| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        };
+        for repository in &repositories {
+            if !repository
+                .split_once('/')
+                .is_some_and(|(owner, name)| valid_component(owner) && valid_component(name))
+            {
+                return Err(GithubStatsError::InvalidConfig {
+                    field: "custom_language_repositories",
+                    message: format!("expected owner/repository, got {repository:?}"),
+                });
+            }
+        }
+        self.custom_language_repositories = repositories;
+        self.custom_language_repositories
+            .sort_unstable_by_key(|repository| repository.to_ascii_lowercase());
+        self.custom_language_repositories
+            .dedup_by(|left, right| left.eq_ignore_ascii_case(right));
+        Ok(self)
     }
 
     pub fn with_hidden_languages(mut self, languages: Vec<String>) -> Self {

@@ -719,7 +719,7 @@ fn window(
         if day
             .lines
             .iter()
-            .any(|fact| !ignored(&fact.language) && fact.added > 0)
+            .any(|fact| !ignored(&fact.language) && (fact.added > 0 || fact.deleted > 0))
         {
             dated_lines.saw(&day.date);
         }

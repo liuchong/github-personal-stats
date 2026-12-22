@@ -478,3 +478,39 @@ OpenCode (`session_message` with `message` table fallback in
 `~/.local/share/opencode/opencode.db`), and Antigravity (`PLANNER_RESPONSE`,
 inherited `CHECKPOINT`, and over-cap header extraction in
 `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl`).
+
+## [2026-12-22] collector | record completed changes from each supported agent
+
+The editor database remains a source of recorded additions. Codex file-change
+results, Claude Code structured tool results, Pi successful tool calls,
+OpenCode completed edit metadata and Antigravity completed edit results now
+contribute line changes by language and model. File content and paths are
+reduced to counts before publication. The resume cache carries the same facts
+on subsequent runs. Older published day files remain intact when a source no
+longer retains its history.
+
+The activity chart dates breakdowns by their recent window and comparisons by
+both windows. Days with removals also supply line evidence. The daemon panel
+labels the portion without agent attribution as unattributed. Workspace tests,
+Clippy, and a real collection followed by rendering verified the repair.
+
+## [2026-12-22] languages | custom extensions and colors
+
+The renderer and collector share a registry for 赋 (`.fu`, `.赋`) and Eliscript
+(`.eli`). The language card supplements API-provided sizes from explicit
+repository trees, including organization repositories. The selected colors are
+the standard gold `#D4AF37` and avocado-pit red `#EF6049`. Text tables align
+full-width language names using display width.
+
+The line counter accepts recognised source and project text, filters data and
+generated files, and decodes JSON-encoded tool arguments from Antigravity
+before classifying paths and counting writes. Resume caches are bound to the
+counting policy. A bounded line recount can correct published day facts while
+retaining historical records outside its reach and all other metrics.
+
+## [2026-12-22] activity | ranked language selection and aliases
+
+The language breakdown ranks eligible languages by changed lines and reserves
+one row for all remaining code. The complete language fold preserves totals,
+authorship and time. Display aliases apply to the chart and SVG cards without
+changing recorded identities or colors, and can be supplied by a deployment.

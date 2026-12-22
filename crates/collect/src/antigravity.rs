@@ -1,7 +1,7 @@
 //! Antigravity conversation transcript logs: active timestamps and token counts.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet, VecDeque},
     fs,
     path::{Path, PathBuf},
 };
@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::{
     clock::LocalCalendar,
+    edits,
     error::CollectError,
     resume::{self, Captured},
     sessions::Event,
@@ -83,6 +84,8 @@ fn capture_file(
     let mut last_model = String::new();
     let mut days = BTreeMap::new();
     let mut moments = Vec::new();
+    let mut pending = VecDeque::new();
+    let mut seen_steps = HashSet::new();
 
     for (line, overran) in transcripts::lines_prefixed(path)? {
         let header = header_slice(&line);
@@ -99,6 +102,15 @@ fn capture_file(
                 {
                     last_model = named.to_owned();
                 }
+                if kind == "PLANNER_RESPONSE" {
+                    pending.clear();
+                    if event["status"] == "DONE" {
+                        for call in event["tool_calls"].as_array().into_iter().flatten() {
+                            let name = call["name"].as_str().unwrap_or_default();
+                            pending.push_back(tool_change(name, &call["args"]));
+                        }
+                    }
+                }
                 transcripts::observed(calendar, &stamp, &last_model, &mut moments)?;
                 transcripts::collapse_same_second(&mut moments);
 
@@ -110,6 +122,32 @@ fn capture_file(
                 };
                 transcripts::spend(&mut days, calendar, event_stamp, &last_model, usage)?;
                 continue;
+            }
+        }
+
+        if !overran
+            && kind == "GENERIC"
+            && !pending.is_empty()
+            && let Ok(event) = serde_json::from_str::<Value>(&line)
+            && matches!(event["status"].as_str(), Some("DONE" | "ERROR"))
+            && let Some(step) = event["step_index"].as_u64()
+            && seen_steps.insert(step)
+            && let Some(Some((write, change))) = pending.pop_front()
+            && event["status"] == "DONE"
+            && event.get("error").is_none()
+            && let Some(content) = event["content"].as_str()
+            && let Some(day) = edits::day(calendar, &stamp)?
+        {
+            if write
+                && content
+                    .lines()
+                    .any(|line| matches!(line.trim(), "Created file." | "OK"))
+            {
+                change.record(&mut days, &day, &last_model);
+            } else if !write && let Some((added, deleted)) = result_counts(content) {
+                change
+                    .with_counts(added, deleted)
+                    .record(&mut days, &day, &last_model);
             }
         }
 
@@ -143,6 +181,39 @@ fn capture_file(
         moments,
         days,
     ))
+}
+
+fn result_counts(content: &str) -> Option<(u64, u64)> {
+    let line = content
+        .lines()
+        .find(|line| line.starts_with("Made ") && line.contains(" replacement"))?;
+    let counts = line.rsplit_once("(+")?.1.split_once(" lines)")?.0;
+    let (added, deleted) = counts.split_once("/-")?;
+    Some((added.parse().ok()?, deleted.parse().ok()?))
+}
+
+fn decoded_argument(value: &Value) -> Option<std::borrow::Cow<'_, str>> {
+    let raw = value.as_str()?;
+    Some(match serde_json::from_str::<String>(raw) {
+        Ok(decoded) => std::borrow::Cow::Owned(decoded),
+        Err(_) => std::borrow::Cow::Borrowed(raw),
+    })
+}
+
+fn tool_change(name: &str, args: &Value) -> Option<(bool, edits::Change)> {
+    let path = ["Path", "path", "file_path", "filePath"]
+        .iter()
+        .find_map(|name| decoded_argument(&args[*name]))?;
+    match name {
+        "write_file" => {
+            let content = ["Content", "content"]
+                .iter()
+                .find_map(|name| decoded_argument(&args[*name]))?;
+            Some((true, edits::written(&path, &content)))
+        }
+        "edit_file" => Some((false, edits::Change::new(&path, 0, 0))),
+        _ => None,
+    }
 }
 
 fn header_slice(line: &str) -> &str {

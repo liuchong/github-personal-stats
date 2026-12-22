@@ -304,3 +304,65 @@ fn unused_language_shares_leave_the_bar_track_showing() {
     assert!(svg.contains(">Rust<"));
     assert!(!svg.contains(">Go<"));
 }
+
+#[test]
+fn custom_languages_have_their_own_logo_colors() {
+    let config = GithubStatsConfig::new("octo").unwrap();
+    let card = CardData::Languages(github_personal_stats_core::aggregate_languages(
+        &[
+            github_personal_stats_core::RepositoryLanguage {
+                name: "赋".to_owned(),
+                size: 20,
+            },
+            github_personal_stats_core::RepositoryLanguage {
+                name: "Eliscript".to_owned(),
+                size: 10,
+            },
+        ],
+        6,
+    ));
+    let svg = render_card(&card, &config);
+    assert!(svg.contains("Fu"));
+    assert!(!svg.contains("赋"));
+    assert!(svg.contains("Eliscript"));
+    assert!(svg.contains("#D4AF37"));
+    assert!(svg.contains("#EF6049"));
+
+    let mut aliased = config.clone();
+    aliased.language_aliases =
+        github_personal_stats_core::custom_languages::LanguageAliases::parse(vec![
+            "Fu=Custom Language".to_owned(),
+        ])
+        .unwrap();
+    let svg = render_card(&card, &aliased);
+    assert!(svg.contains("Custom Language"));
+    assert!(!svg.contains(">Fu<"));
+    assert!(!svg.contains("赋"));
+    assert!(svg.contains("#D4AF37"));
+    let invalid = github_personal_stats_core::custom_languages::LanguageAliases::parse(vec![
+        "Fu=Other".to_owned(),
+    ]);
+    assert!(invalid.is_err());
+}
+
+#[test]
+fn custom_language_repository_names_are_validated_and_deduplicated() {
+    let config = GithubStatsConfig::new("octo").unwrap();
+    let selected = config
+        .clone()
+        .with_custom_language_repositories(vec![
+            "owner/one".to_owned(),
+            "OWNER/ONE".to_owned(),
+            "org/two".to_owned(),
+        ])
+        .unwrap();
+    assert_eq!(selected.custom_language_repositories.len(), 2);
+    for invalid in ["missing-slash", "../repo", "owner/../repo", "owner/repo?x"] {
+        assert!(
+            config
+                .clone()
+                .with_custom_language_repositories(vec![invalid.to_owned()])
+                .is_err()
+        );
+    }
+}

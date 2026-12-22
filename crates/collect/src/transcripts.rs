@@ -1,4 +1,4 @@
-//! What terminal agents leave behind: when they were working, and what it cost.
+//! Terminal-agent activity, token usage and completed file changes.
 //!
 //! Two agents, two formats, the same two questions. Both keep a file per session
 //! under a directory of their own, and both write one JSON object per line, so
@@ -16,12 +16,9 @@
 //! record its history: a hook installed today knows nothing about last month,
 //! and these files go back as far as the agent has been used.
 //!
-//! Nothing but a timestamp, a model name and a count of tokens is taken. The
-//! files also hold working directories, prompts, shell commands, tool output and
-//! the contents of edited files; none of that is read. That is also why a moment
-//! from here carries no language: the only place these transcripts name a file is
-//! inside the text of a shell command, and reading that to guess an extension
-//! would mean reading the one thing this promised not to.
+//! Only timestamps, model names, token counts and aggregate line counts by
+//! language are retained. File paths and edit contents are discarded after
+//! measuring changes, and arbitrary shell commands do not establish line counts.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -37,21 +34,15 @@ use serde_json::Value;
 
 use crate::{
     clock::LocalCalendar,
+    edits,
     error::CollectError,
-    resume::{self, Captured, Moment, TokenRow},
+    resume::{self, Captured, LineRow, Moment, TokenRow},
     sessions::{Event, Part},
 };
 
-/// The longest line worth looking at.
-///
-/// A transcript line can hold an entire edited file; the largest measured in this
-/// record was thirty-seven megabytes inside a file of five gigabytes. Nothing
-/// this module wants is ever in such a line — a timestamp, a model name and a
-/// handful of counts all sit within the first few hundred bytes of the objects
-/// that carry them — so a line beyond this is skipped without being held. The
-/// bound is what keeps the collector's memory a property of this constant rather
-/// than of whatever the largest file an agent ever touched happened to be.
+/// Ordinary records have a small bound; edit records can contain complete diffs.
 pub(crate) const LINE_LIMIT: usize = 64 * 1024;
+const EDIT_LIMIT: usize = 4 * 1024 * 1024;
 
 /// Where each agent keeps its sessions, relative to the home directory.
 const CODEX_SESSIONS: [&str; 2] = [".codex", "sessions"];
@@ -297,6 +288,17 @@ pub(crate) fn apply_captured(
         held.output += row.usage.output;
         held.cached += row.usage.cached;
     }
+    for row in &captured.lines {
+        days.entry(row.day.clone())
+            .or_insert_with(|| DayBucket::new(&row.day))
+            .add_lines(
+                &row.language,
+                Author::Agent,
+                &row.model,
+                row.added,
+                row.deleted,
+            );
+    }
 }
 
 fn accept_file(
@@ -307,8 +309,17 @@ fn accept_file(
 ) -> Result<(), CollectError> {
     let mut model = String::new();
     let mut last_total = None;
+    let mut edits_seen = HashSet::new();
     for line in lines(path)? {
-        accept_line(&line, &mut model, &mut last_total, calendar, days, moments)?;
+        accept_line(
+            &line,
+            &mut model,
+            &mut last_total,
+            &mut edits_seen,
+            calendar,
+            days,
+            moments,
+        )?;
     }
     Ok(())
 }
@@ -327,6 +338,7 @@ fn capture_file(
     }
     let mut model = String::new();
     let mut last_total = None;
+    let mut edits_seen = HashSet::new();
     let mut days = BTreeMap::new();
     let mut moments = Vec::new();
     for line in lines(file)? {
@@ -334,6 +346,7 @@ fn capture_file(
             &line,
             &mut model,
             &mut last_total,
+            &mut edits_seen,
             calendar,
             &mut days,
             &mut moments,
@@ -351,7 +364,17 @@ pub(crate) fn into_captured(
     days: BTreeMap<String, DayBucket>,
 ) -> Captured {
     let mut tokens = Vec::new();
+    let mut lines = Vec::new();
     for (day, bucket) in days {
+        for fact in bucket.lines {
+            lines.push(LineRow {
+                day: day.clone(),
+                language: fact.language,
+                model: fact.model,
+                added: fact.added,
+                deleted: fact.deleted,
+            });
+        }
         for (model, usage) in bucket.tokens {
             if usage.total() == 0 {
                 continue;
@@ -381,6 +404,7 @@ pub(crate) fn into_captured(
             })
             .collect(),
         tokens,
+        lines,
     }
 }
 
@@ -402,6 +426,7 @@ fn accept_line(
     line: &str,
     model: &mut String,
     last_total: &mut Option<(u64, u64, u64)>,
+    edits_seen: &mut HashSet<String>,
     calendar: &mut LocalCalendar,
     days: &mut BTreeMap<String, DayBucket>,
     moments: &mut Vec<Event>,
@@ -414,13 +439,39 @@ fn accept_line(
     };
     observed(calendar, &stamp, model, moments)?;
 
-    if !line.contains("\"token_count\"") && !line.contains("\"turn_context\"") {
+    if !line.contains("\"token_count\"")
+        && !line.contains("\"turn_context\"")
+        && !line.contains("\"FileChange\"")
+        && !line.contains("\"patch_apply_end\"")
+    {
         return Ok(());
     }
     let Ok(event) = serde_json::from_str::<Value>(line) else {
         return Ok(());
     };
     let payload = &event["payload"];
+
+    if event["type"] == "event_msg" {
+        let item = &payload["item"];
+        let (id, changes) = if payload["type"] == "item_completed"
+            && item["type"] == "FileChange"
+            && item["status"] == "completed"
+        {
+            (item["id"].as_str(), &item["changes"])
+        } else if payload["type"] == "patch_apply_end" && payload["success"] == true {
+            (payload["call_id"].as_str(), &payload["changes"])
+        } else {
+            (None, &Value::Null)
+        };
+        if let Some(id) = id
+            && edits_seen.insert(id.to_owned())
+            && let Some(day) = edits::day(calendar, &stamp)?
+        {
+            for change in edits::codex_changes(changes) {
+                change.record(days, &day, model);
+            }
+        }
+    }
 
     if event["type"] == "turn_context" {
         if let Some(named) = payload["model"].as_str() {
@@ -569,6 +620,8 @@ fn capture_claude(
     let mut days = BTreeMap::new();
     let mut moments = Vec::new();
     let mut by_id: HashMap<String, (String, String, TokenUsage)> = HashMap::new();
+    let mut edit_models = HashMap::new();
+    let mut edits_seen = HashSet::new();
     for line in lines(path)? {
         let Some(stamp) = stamp_in(&line) else {
             continue;
@@ -585,13 +638,41 @@ fn capture_claude(
         )?;
         collapse_same_second(&mut moments);
 
-        if !line.contains("\"usage\"") {
+        if !line.contains("\"usage\"") && !line.contains("\"toolUseResult\"") {
             continue;
         }
         let Ok(event) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
         let message = &event["message"];
+        if event["type"] == "assistant" {
+            for tool in message["content"].as_array().into_iter().flatten() {
+                if tool["type"] == "tool_use"
+                    && matches!(tool["name"].as_str(), Some("Edit" | "Write" | "MultiEdit"))
+                    && let Some(id) = tool["id"].as_str()
+                {
+                    edit_models.insert(
+                        id.to_owned(),
+                        message["model"].as_str().unwrap_or_default().to_owned(),
+                    );
+                }
+            }
+        } else if event["type"] == "user" {
+            let result = &event["toolUseResult"];
+            for tool in message["content"].as_array().into_iter().flatten() {
+                if tool["type"] == "tool_result"
+                    && tool["is_error"] != true
+                    && result["userModified"] != true
+                    && let Some(id) = tool["tool_use_id"].as_str()
+                    && let Some(model) = edit_models.get(id)
+                    && edits_seen.insert(id.to_owned())
+                    && let Some(change) = edits::claude_result(result)
+                    && let Some(day) = edits::day(calendar, &stamp)?
+                {
+                    change.record(&mut days, &day, model);
+                }
+            }
+        }
         let spent = &message["usage"];
         if !spent.is_object() {
             continue;
@@ -760,13 +841,7 @@ pub(crate) fn transcripts(root: &Path) -> Result<Vec<PathBuf>, CollectError> {
     Ok(found)
 }
 
-/// A transcript's lines, one at a time, and none of them longer than the limit.
-///
-/// These files reach gigabytes and a single line can hold an entire edited file,
-/// so they are never read whole and no line is held in full either. A line over
-/// the limit is drained and dropped: it cannot hold anything wanted, and holding
-/// it would make this reader's memory depend on the largest file some agent once
-/// touched.
+/// Complete transcript records within the bounded reader's size limit.
 pub(crate) fn lines(path: &Path) -> Result<impl Iterator<Item = String> + use<>, CollectError> {
     Ok(lines_prefixed(path)?.filter_map(|(line, overran)| (!overran).then_some(line)))
 }
@@ -791,6 +866,7 @@ pub(crate) fn lines_prefixed(
 fn read_prefix(reader: &mut impl BufRead, into: &mut Vec<u8>) -> Option<bool> {
     let mut room = LINE_LIMIT;
     let mut overran = false;
+    let mut extended = false;
     loop {
         let available = match reader.fill_buf() {
             Ok([]) => return (!into.is_empty() || overran).then_some(overran),
@@ -802,15 +878,37 @@ fn read_prefix(reader: &mut impl BufRead, into: &mut Vec<u8>) -> Option<bool> {
             None => (available, None),
         };
         let taken = chunk.len();
-        if taken > room {
+        let mut remaining = chunk;
+        if remaining.len() > room && !extended && !overran {
+            into.extend_from_slice(&chunk[..room]);
+            remaining = &chunk[room..];
+            let prefix = String::from_utf8_lossy(into);
+            extended = true;
+            if [
+                "\"FileChange\"",
+                "\"patch_apply_end\"",
+                "\"toolUseResult\"",
+                "\"toolCall\"",
+                "\"tool_use\"",
+                "\"tool_calls\"",
+            ]
+            .iter()
+            .any(|marker| prefix.contains(marker))
+            {
+                room = EDIT_LIMIT - into.len();
+            } else {
+                room = 0;
+            }
+        }
+        if remaining.len() > room {
             if room > 0 {
-                into.extend_from_slice(&chunk[..room]);
+                into.extend_from_slice(&remaining[..room]);
                 room = 0;
             }
             overran = true;
         } else {
-            into.extend_from_slice(chunk);
-            room -= taken;
+            into.extend_from_slice(remaining);
+            room -= remaining.len();
         }
         reader.consume(done.unwrap_or(taken));
         if done.is_some() {

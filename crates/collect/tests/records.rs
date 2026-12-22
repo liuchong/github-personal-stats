@@ -198,6 +198,33 @@ fn recounting_replaces_what_it_can_see_and_leaves_the_rest() {
 }
 
 #[test]
+fn recounting_only_lines_can_clear_invalid_data_without_changing_hours() {
+    let place = root();
+    keeping(
+        place.as_path(),
+        &reading(
+            "2026-08-26T06:00:00Z",
+            vec![worked("2026-07-01", 7_200), worked("2026-08-26", 7_200)],
+        ),
+    )
+    .unwrap();
+    let mut fresh = worked("2026-08-26", 1800);
+    fresh.lines.clear();
+    publish(
+        place.as_path(),
+        &reading("2026-08-27T06:00:00Z", vec![fresh]),
+        Recount::ReplaceLines,
+    )
+    .unwrap();
+    let held = read_days(place.as_path(), "m-laptop").unwrap();
+    let older = held.iter().find(|day| day.date == "2026-07-01").unwrap();
+    let corrected = held.iter().find(|day| day.date == "2026-08-26").unwrap();
+    assert_eq!(older.lines[0].added, 500);
+    assert!(corrected.lines.is_empty());
+    assert_eq!(corrected.measure("agent").seconds, 7_200);
+}
+
+#[test]
 fn recounting_leaves_a_measure_this_run_did_not_see() {
     // A machine can hold more than one measure, and they are collected by
     // different means. A run made while the editor plugin was quiet knows nothing
@@ -401,4 +428,56 @@ fn nothing_published_yet_is_not_a_failure() {
     let held = read_days(place.as_path(), "m-laptop").expect("an empty root should read as empty");
 
     assert!(held.is_empty());
+}
+
+#[test]
+fn reclassifying_complete_line_groups_preserves_incomplete_history_and_time() {
+    let place = root();
+    let mut old = DayBucket::new("2026-12-20");
+    old.measure_mut("agent").seconds = 3600;
+    old.add_lines("Other", Author::Agent, "complete", 100, 20);
+    old.add_lines("Rust", Author::Agent, "complete", 20, 2);
+    old.add_lines("Other", Author::Agent, "incomplete", 50, 10);
+    keeping(&place, &reading("2026-12-21T00:00:00Z", vec![old])).unwrap();
+
+    let mut fresh = DayBucket::new("2026-12-20");
+    fresh.measure_mut("agent").seconds = 300;
+    fresh.add_lines("赋", Author::Agent, "complete", 60, 10);
+    fresh.add_lines("Eliscript", Author::Agent, "complete", 40, 10);
+    fresh.add_lines("Rust", Author::Agent, "complete", 20, 2);
+    fresh.add_lines("Eliscript", Author::Agent, "incomplete", 10, 2);
+    let snapshot = reading("2026-12-22T00:00:00Z", vec![fresh]);
+    publish(&place, &snapshot, Recount::ReclassifyLines).unwrap();
+    let days = read_days(&place, "m-laptop").unwrap();
+    let held = &days[0];
+    assert_eq!(held.measure("agent").seconds, 3600);
+    assert_eq!(held.lines.iter().map(|line| line.added).sum::<u64>(), 170);
+    assert_eq!(held.lines.iter().map(|line| line.deleted).sum::<u64>(), 32);
+    assert!(
+        held.lines
+            .iter()
+            .any(|line| line.language == "赋" && line.added == 60)
+    );
+    assert!(
+        held.lines
+            .iter()
+            .any(|line| line.language == "Eliscript" && line.added == 40)
+    );
+    assert!(
+        held.lines
+            .iter()
+            .any(|line| line.language == "Other" && line.model == "incomplete" && line.added == 50)
+    );
+    assert!(
+        !held
+            .lines
+            .iter()
+            .any(|line| line.language == "Other" && line.model == "complete")
+    );
+    assert!(
+        publish(&place, &snapshot, Recount::ReclassifyLines)
+            .unwrap()
+            .is_empty()
+    );
+    fs::remove_dir_all(place).unwrap();
 }

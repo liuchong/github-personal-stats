@@ -35,12 +35,22 @@ pub(crate) struct TokenRow {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LineRow {
+    pub day: String,
+    pub language: String,
+    pub model: String,
+    pub added: u64,
+    pub deleted: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Captured {
     pub updated_at_ms: i64,
     pub size: u64,
     pub path: String,
     pub moments: Vec<Moment>,
     pub tokens: Vec<TokenRow>,
+    pub lines: Vec<LineRow>,
 }
 
 pub(crate) fn directory(state_dir: &Path, source: &str) -> PathBuf {
@@ -135,6 +145,7 @@ fn session_file(state_dir: &Path, source: &str, path: &str) -> PathBuf {
 fn encode(captured: &Captured) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(MAGIC);
+    write_u64(&mut out, crate::language::fingerprint());
     write_i64(&mut out, captured.updated_at_ms);
     write_u64(&mut out, captured.size);
     write_str(&mut out, &captured.path);
@@ -152,12 +163,23 @@ fn encode(captured: &Captured) -> Vec<u8> {
         write_u64(&mut out, row.usage.output);
         write_u64(&mut out, row.usage.cached);
     }
+    write_u32(&mut out, captured.lines.len() as u32);
+    for row in &captured.lines {
+        write_str(&mut out, &row.day);
+        write_str(&mut out, &row.language);
+        write_str(&mut out, &row.model);
+        write_u64(&mut out, row.added);
+        write_u64(&mut out, row.deleted);
+    }
     out
 }
 
 fn decode(bytes: &[u8]) -> Option<Captured> {
     let mut cursor = Cursor::new(bytes);
     if cursor.take(MAGIC.len())? != MAGIC {
+        return None;
+    }
+    if cursor.u64()? != crate::language::fingerprint() {
         return None;
     }
     let updated_at_ms = cursor.i64()?;
@@ -185,12 +207,24 @@ fn decode(bytes: &[u8]) -> Option<Captured> {
             },
         });
     }
+    let line_count = cursor.u32()?;
+    let mut lines = Vec::new();
+    for _ in 0..line_count {
+        lines.push(LineRow {
+            day: cursor.string()?,
+            language: cursor.string()?,
+            model: cursor.string()?,
+            added: cursor.u64()?,
+            deleted: cursor.u64()?,
+        });
+    }
     cursor.done().then_some(Captured {
         updated_at_ms,
         size,
         path,
         moments,
         tokens,
+        lines,
     })
 }
 
@@ -296,6 +330,13 @@ mod tests {
                     cached: 5,
                 },
             }],
+            lines: vec![LineRow {
+                day: "2026-08-20".to_owned(),
+                language: "Rust".to_owned(),
+                model: "gpt".to_owned(),
+                added: 7,
+                deleted: 3,
+            }],
         }
     }
 
@@ -319,6 +360,14 @@ mod tests {
         fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
 
         assert_eq!(load(&state, "codex", &captured.path), None);
+    }
+
+    #[test]
+    fn outdated_language_classification_invalidates_the_cache() {
+        let captured = sample();
+        let mut bytes = encode(&captured);
+        bytes[MAGIC.len()] ^= 1;
+        assert_eq!(decode(&bytes), None);
     }
 
     #[test]

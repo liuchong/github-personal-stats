@@ -67,7 +67,11 @@ fn run() -> Result<(), Box<dyn Error>> {
         chosen(&args, &prefs, "--branch").as_deref(),
         !(args.iter().any(|arg| arg == "--no-push") || prefs.switch("no-push")),
     )?;
-    let recount = if args.iter().any(|arg| arg == "--recount") || prefs.switch("recount") {
+    let recount = if args.iter().any(|arg| arg == "--recount-lines") {
+        Recount::ReplaceLines
+    } else if args.iter().any(|arg| arg == "--reclassify-lines") {
+        Recount::ReclassifyLines
+    } else if args.iter().any(|arg| arg == "--recount") || prefs.switch("recount") {
         Recount::Replace
     } else {
         Recount::KeepFuller
@@ -102,7 +106,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         totals.commits.ai_share_basis_points() / 100
     );
     println!(
-        "{} lines generated in the editor, {}% of them by AI",
+        "{} recorded line changes, {}% of them by AI",
         totals.lines.total(),
         totals.lines.ai_share_basis_points() / 100
     );
@@ -153,6 +157,9 @@ Options:
   --no-push                Commit locally without pushing
   --idle-timeout <minutes> Gap that ends a working stretch (default: {DEFAULT_IDLE_TIMEOUT_MINUTES})
   --since <YYYY-MM-DD>     Only publish days on or after this local date
+  --reclassify-lines       Reclassify published lines when the fresh reading
+                           covers the previous counts for that author and model
+  --recount-lines          Replace only lines for days in this reading, including empty days.
   --recount                Replace the hours and lines already recorded for the
                            days this run can see, instead of keeping whichever
                            reading was larger. For when the counting itself
@@ -170,8 +177,8 @@ What is read:
   ~/.cursor/ai-tracking/ai-code-tracking.db. Committed lines come from its own
   per-commit scoring, and generated lines, models and languages from the
   timestamps on the code it produced. Codex, Claude Code, Pi, OpenCode and
-  Antigravity keep transcripts or session stores, which give tokens and the
-  times they were working. Editor time comes from the pulse journal that editor
+  Antigravity keep transcripts or session stores, which give tokens, active
+  moments and successful file edits. Editor time comes from the pulse journal that editor
   plugins write through the daemon.
 
 How time is counted:

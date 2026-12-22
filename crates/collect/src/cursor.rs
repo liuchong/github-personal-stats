@@ -56,10 +56,10 @@ const SWEEPS: &str = "SELECT createdAt / 1000 FROM ai_code_hashes \
 /// keys are few in practice: a handful of models across a few dozen extensions.
 const GENERATED_QUERY: &str = "SELECT date(createdAt / 1000, 'unixepoch', 'localtime') AS day, \
      source, COALESCE(NULLIF(model, ''), '') AS model, \
-     COALESCE(fileExtension, '') AS extension, COUNT(*) AS lines \
+     COALESCE(fileExtension, '') AS extension, COALESCE(fileName, '') AS path, COUNT(*) AS lines \
      FROM ai_code_hashes \
      WHERE NOT (source = 'human' AND createdAt / 1000 IN (SELECT * FROM sweeps)) \
-     GROUP BY day, source, model, extension";
+     GROUP BY day, source, model, extension, path";
 
 /// Moments, kept by who caused them as well as by what file they touched.
 ///
@@ -212,15 +212,16 @@ fn read_generated(
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
-                row.get::<_, i64>(4)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, i64>(5)?,
             ))
         })
         .map_err(|error| schema_error(CODE_HASHES, error))?;
 
     for row in rows {
-        let (day, source, model, extension, lines) =
+        let (day, source, model, extension, path, lines) =
             row.map_err(|error| schema_error(CODE_HASHES, error))?;
-        let Some(date) = day else {
+        let (Some(date), Some(language)) = (day, language::source_path(&path, &extension)) else {
             continue;
         };
         let bucket = days
@@ -234,13 +235,7 @@ fn read_generated(
             Author::Human => String::new(),
             Author::Agent => model,
         };
-        bucket.add_lines(
-            language::from_extension(&extension),
-            author,
-            &model,
-            positive(lines),
-            0,
-        );
+        bucket.add_lines(language, author, &model, positive(lines), 0);
     }
 
     Ok(())

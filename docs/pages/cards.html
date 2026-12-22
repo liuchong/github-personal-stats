@@ -59,7 +59,7 @@
 cargo run -p github-personal-stats -- generate --fixture profile.json --card stats --output stats.svg
 cargo run -p github-personal-stats -- generate --fixture profile.json --card heat  --output heat.svg</code></pre>
 <p>For one profile of 194 repositories, the fetch took seven minutes and the fourteen tiles drawn from it took a third of a second altogether.</p>
-<p>A saved profile holds the answers to the options that shape a fetch, so those belong to <code>fetch</code>: <code>--authored-languages</code>, <code>--author-email</code>, and <code>--min-repo-language-share</code>. Passing one of them to <code>generate --fixture</code> is refused rather than quietly ignored. Everything about how a card is drawn, and <code>--hide-language</code>, still applies at render time, so one saved profile serves any number of themes, widths, and cards.</p>
+<p>A saved profile holds the answers to the options that shape a fetch, so those belong to <code>fetch</code>: <code>--authored-languages</code>, <code>--author-email</code>, <code>--custom-language-repo</code>, and <code>--min-repo-language-share</code>. Passing one of them to <code>generate --fixture</code> is refused rather than quietly ignored. Everything about how a card is drawn, and <code>--hide-language</code>, still applies at render time, so one saved profile serves any number of themes, widths, and cards.</p>
 <p>In a workflow, that is one <code>fetch</code> step ahead of the render steps:</p>
 <pre data-language="yaml"><code>- uses: liuchong/github-personal-stats@v1.5.1
   with:

@@ -212,3 +212,80 @@ fn antigravity_counts_planner_checkpoints_and_overlong_lines() {
     assert_eq!(days, cached_days);
     assert_eq!(moments.len(), cached_moments.len());
 }
+
+#[test]
+fn pi_opencode_and_antigravity_count_successful_edits_and_replay() {
+    let home = scratch("edit-lines");
+    let state = home.join("state");
+    write_lines(
+        &pi::sessions_path(&home).join("proj/one.jsonl"),
+        &[
+            r#"{"type":"message","timestamp":"2026-12-20T12:00:00Z","message":{"role":"assistant","model":"pi-model","content":[{"type":"toolCall","id":"one","name":"edit","arguments":{"path":"main.rs","oldText":"old","newText":"new\nmore"}},{"type":"toolCall","id":"two","name":"write","arguments":{"path":"failed.rs","content":"no"}}]}}"#,
+            r#"{"type":"message","timestamp":"2026-12-20T12:01:00Z","message":{"role":"toolResult","toolCallId":"one","isError":false}}"#,
+            r#"{"type":"message","timestamp":"2026-12-20T12:02:00Z","message":{"role":"toolResult","toolCallId":"two","isError":true}}"#,
+        ],
+    );
+    write_lines(
+        &antigravity::brain_path(&home).join("proj/.system_generated/logs/transcript.jsonl"),
+        &[
+            r#"{"type":"PLANNER_RESPONSE","created_at":"2026-12-20T12:00:00Z","model":"agy-model","status":"DONE","step_index":1,"tool_calls":[{"name":"edit_file","args":{"Path":"\"main.py\"","Edits":"[]"}},{"name":"write_file","args":{"Path":"\"new.py\"","Content":"\"one\\ntwo\\n\""}},{"name":"write_file","args":{"Path":"\"session.json\"","Content":"\"one\\ntwo\\n\""}}]}"#,
+            r#"{"type":"GENERIC","created_at":"2026-12-20T12:01:00Z","status":"DONE","step_index":2,"content":"Made 1 replacement in main.py starting at line 1 (+3/-2 lines)."}"#,
+            r#"{"type":"GENERIC","created_at":"2026-12-20T12:02:00Z","status":"DONE","step_index":3,"content":"Created file."}"#,
+            r#"{"type":"GENERIC","created_at":"2026-12-20T12:03:00Z","status":"DONE","step_index":4,"content":"Created file."}"#,
+        ],
+    );
+    let db = opencode::database_path(&home);
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let connection = Connection::open(db).unwrap();
+    connection.execute_batch("CREATE TABLE session_message (id TEXT PRIMARY KEY, type TEXT, time_created INTEGER, time_updated INTEGER, data TEXT); CREATE TABLE session_part (message_id TEXT, type TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);").unwrap();
+    connection
+        .execute(
+            "INSERT INTO session_message VALUES ('m1','assistant',1797768000000,1797768000000,?1)",
+            [r#"{"model":{"id":"oc-model"}}"#],
+        )
+        .unwrap();
+    connection.execute("INSERT INTO session_part VALUES ('m1','tool',1797768000000,1797768000000,?1)", [r#"{"name":"edit","state":{"status":"completed","metadata":{"files":[{"file":"main.ts","additions":4,"deletions":3}]}}}"#]).unwrap();
+    let read = || {
+        let mut days = BTreeMap::new();
+        pi::read(&home, &state, None, &mut days).unwrap();
+        opencode::read(&home, None, &mut days).unwrap();
+        antigravity::read(&home, &state, None, &mut days).unwrap();
+        days
+    };
+    let first = read();
+    assert_eq!(read(), first);
+    let facts: Vec<_> = first.values().flat_map(|day| &day.lines).collect();
+    assert_eq!(facts.len(), 3);
+    for (language, model, added, deleted) in [
+        ("Rust", "pi-model", 2, 1),
+        ("Python", "agy-model", 5, 2),
+        ("TypeScript", "oc-model", 4, 3),
+    ] {
+        assert!(facts.iter().any(|fact| fact.language == language
+            && fact.model == model
+            && fact.added == added
+            && fact.deleted == deleted));
+    }
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn known_custom_languages_and_assets_have_distinct_categories() {
+    use github_personal_stats_collect::language::from_extension;
+    for (extension, expected) in [
+        (".赋", "赋"),
+        ("FU", "赋"),
+        (".eli", "Eliscript"),
+        ("ml", "OCaml"),
+        ("mli", "OCaml"),
+        ("pm", "Perl"),
+        ("png", "Images"),
+        ("svg", "Images"),
+        ("obj", "3D Models"),
+        ("gltf", "3D Models"),
+        ("blend", "3D Models"),
+        ("unknown", "Other"),
+    ] {
+        assert_eq!(from_extension(extension), expected);
+    }
+}

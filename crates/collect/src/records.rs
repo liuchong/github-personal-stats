@@ -16,12 +16,13 @@
 //! one recorded instead of showing the whole record rewritten.
 
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
 
 use github_personal_stats_core::{
-    ActivitySnapshot, DayBucket,
+    ActivitySnapshot, DayBucket, LineFact,
     store::{
         DayRecord, MANIFEST, MachineManifest, day_file, keep_fuller_days, machine_directory,
         manifest_file, parse_day, parse_manifest, write_day, write_manifest,
@@ -117,6 +118,8 @@ pub enum Recount {
     /// Only time is replaced, and only for days this reading covers, so this
     /// cannot erase lines or commits the sources have since forgotten.
     Replace,
+    ReclassifyLines,
+    ReplaceLines,
 }
 
 /// Folds a collection into the published record, writing only what changed.
@@ -143,6 +146,18 @@ pub fn publish(
     let mut held = keep_fuller_days(&published, &snapshot.days);
     if recount == Recount::Replace {
         replace_readings(&mut held, &snapshot.days);
+    } else if recount == Recount::ReclassifyLines {
+        reclassify_lines(&mut held, &published, &snapshot.days);
+    } else if recount == Recount::ReplaceLines {
+        for day in &mut held {
+            if let Some(reading) = snapshot
+                .days
+                .iter()
+                .find(|reading| reading.date == day.date)
+            {
+                day.lines = reading.lines.clone();
+            }
+        }
     }
 
     for day in &held {
@@ -197,6 +212,62 @@ fn replace_readings(held: &mut [DayBucket], fresh: &[DayBucket]) {
             day.lines = reading.lines.clone();
         }
     }
+}
+
+fn reclassify_lines(held: &mut [DayBucket], published: &[DayBucket], fresh: &[DayBucket]) {
+    for day in held {
+        let Some(previous) = published.iter().find(|old| old.date == day.date) else {
+            continue;
+        };
+        let Some(reading) = fresh.iter().find(|new| new.date == day.date) else {
+            continue;
+        };
+        let groups: BTreeSet<_> = previous
+            .lines
+            .iter()
+            .chain(&reading.lines)
+            .map(|fact| (fact.author, fact.model.as_str()))
+            .collect();
+        let mut classified = DayBucket::new(&day.date);
+        for (author, model) in groups {
+            let old: Vec<_> = previous
+                .lines
+                .iter()
+                .filter(|fact| fact.author == author && fact.model == model)
+                .collect();
+            let new: Vec<_> = reading
+                .lines
+                .iter()
+                .filter(|fact| fact.author == author && fact.model == model)
+                .collect();
+            let use_new = covers_lines(&old, &new);
+            for fact in if use_new { new } else { old } {
+                classified.add_lines(&fact.language, author, model, fact.added, fact.deleted);
+            }
+        }
+        day.lines = classified.lines;
+    }
+}
+
+fn covers_lines(old: &[&LineFact], new: &[&LineFact]) -> bool {
+    let totals = |facts: &[&LineFact]| {
+        facts.iter().fold((0u64, 0u64), |(added, deleted), fact| {
+            (added + fact.added, deleted + fact.deleted)
+        })
+    };
+    let (old_added, old_deleted) = totals(old);
+    let (new_added, new_deleted) = totals(new);
+    new_added >= old_added
+        && new_deleted >= old_deleted
+        && old.iter().all(|before| {
+            before.language == crate::language::OTHER
+                || before.language.is_empty()
+                || new.iter().any(|after| {
+                    after.language == before.language
+                        && after.added >= before.added
+                        && after.deleted >= before.deleted
+                })
+        })
 }
 
 /// Takes in the record written before days were split into files, so that the

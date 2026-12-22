@@ -23,12 +23,7 @@ use crate::{
 pub enum ChartValue {
     /// Seconds of the measure the comparison was built for.
     Time,
-    /// Lines the editor watched being written.
-    ///
-    /// Additions only, and no removal will ever appear beside them. The editor
-    /// keeps a row per line that exists, so a line that was deleted stops having
-    /// one and there is nothing left to count. Reporting a removal needs each
-    /// edit watched as it happens, which is a plugin's job and not a record's.
+    /// Lines written or removed.
     Lines,
     /// Tokens spent, for the sources that report them.
     Tokens,
@@ -50,11 +45,10 @@ pub enum ChartRows {
 pub struct BlockSpec {
     pub value: ChartValue,
     pub rows: ChartRows,
-    /// How many rows at most. The rest are dropped rather than gathered into an
-    /// "other" row, because a row called other in a block of the largest few is
-    /// not the same quantity as the remainder and saying so takes more room than
-    /// it is worth.
+    /// Maximum rows, including the remainder when languages are selected.
     pub limit: usize,
+    pub languages: Vec<String>,
+    pub language_aliases: crate::custom_languages::LanguageAliases,
     /// Whether to divide each bar between the agent and the person. Ignored where
     /// the value cannot be divided.
     pub split: bool,
@@ -96,6 +90,8 @@ impl BlockSpec {
             value,
             rows,
             limit: 6,
+            languages: Vec::new(),
+            language_aliases: crate::custom_languages::LanguageAliases::default(),
             split: true,
             authors: false,
             time: false,
@@ -165,6 +161,23 @@ impl BlockSpec {
                         invalid(&format!("limit {:?} must be a whole number", held.trim()))
                     })?;
                 }
+                "languages" => {
+                    for name in held.split('|').map(str::trim) {
+                        if name.is_empty() || name.eq_ignore_ascii_case("Other") {
+                            return Err(invalid(
+                                "languages needs names separated by |; Other is automatic",
+                            ));
+                        }
+                        let name = language_label(name);
+                        if !block
+                            .languages
+                            .iter()
+                            .any(|held| held.eq_ignore_ascii_case(name))
+                        {
+                            block.languages.push(name.to_owned());
+                        }
+                    }
+                }
                 "split" => block.split = matches!(held.trim(), "on" | "true" | "yes" | "author"),
                 "authors" => block.authors = matches!(held.trim(), "on" | "true" | "yes"),
                 "time" => block.time = matches!(held.trim(), "on" | "true" | "yes"),
@@ -173,10 +186,15 @@ impl BlockSpec {
                 other => {
                     return Err(invalid(&format!(
                         "unknown block setting {other:?}; \
-                         expected limit, split, authors, time, title, or measure"
+                         expected limit, languages, split, authors, time, title, or measure"
                     )));
                 }
             }
+        }
+        if !block.languages.is_empty()
+            && (block.value != ChartValue::Lines || block.rows != ChartRows::Languages)
+        {
+            return Err(invalid("languages is supported on lines/languages blocks"));
         }
         Ok(block)
     }
@@ -318,11 +336,20 @@ fn build_block(comparison: &ActivityComparison, spec: &BlockSpec) -> ChartBlock 
     // Dated by what this block counts rather than by the record's outer edges. A
     // source can keep durations far longer than it keeps line counts, so the
     // period behind a block of lines is not the period behind a block of hours.
-    let [from, to] = comparison.covering(match spec.value {
+    let figure = match spec.value {
         ChartValue::Time => Figure::Time,
         ChartValue::Lines => Figure::Lines,
         ChartValue::Tokens => Figure::Tokens,
-    });
+    };
+    let [from, to] = if spec.rows == ChartRows::Windows {
+        comparison.covering(figure)
+    } else {
+        window
+            .dated
+            .of(figure)
+            .map(|[from, to]| [from.as_str(), to.as_str()])
+            .unwrap_or(["", ""])
+    };
     // A bar is only ever divided by authorship at present, so that is what its
     // parts are called. The words live here rather than in the layout because the
     // layout has no way of knowing what a bar was divided by.
@@ -435,7 +462,7 @@ fn language_time(comparison: &ActivityComparison, spec: &BlockSpec) -> Fold {
         .take(spec.limit)
         .map(|language| {
             let row = ChartRow::new(
-                language_label(&language.name),
+                spec.language_aliases.label(&language.name),
                 format_duration_aligned(language.recent_seconds),
                 language.recent_seconds,
             );
@@ -490,6 +517,9 @@ fn change(lines: Lines) -> String {
 }
 
 fn language_lines(comparison: &ActivityComparison, spec: &BlockSpec) -> Fold {
+    if !spec.languages.is_empty() {
+        return grouped_language_lines(comparison, spec);
+    }
     let mut ranked = comparison
         .languages
         .iter()
@@ -510,25 +540,79 @@ fn language_lines(comparison: &ActivityComparison, spec: &BlockSpec) -> Fold {
         .into_iter()
         .take(spec.limit)
         .map(|language| {
-            let row = ChartRow::new(
-                language_label(&language.name),
-                change(written(&language.lines)),
-                language.lines.total(),
-            );
-            let row = if spec.split {
-                row.divided(language.lines.agent.total(), language.lines.human.total())
-            } else {
-                row
-            };
-            let row = if spec.authors {
-                row.with_aside(authorship(&language.lines, true))
-            } else {
-                row
-            };
-            timed(row, spec, language.recent_seconds)
+            language_line_row(
+                spec.language_aliases.label(&language.name),
+                &language.lines,
+                language.recent_seconds,
+                spec,
+            )
         })
         .collect();
     Fold::counted(rows, total)
+}
+
+fn grouped_language_lines(comparison: &ActivityComparison, spec: &BlockSpec) -> Fold {
+    let mut groups = BTreeMap::<&str, (LineShare, u64)>::new();
+    let mut total = Lines::default();
+    for language in comparison
+        .languages
+        .iter()
+        .filter(|language| language.lines.total() > 0)
+    {
+        let label = spec.language_aliases.label(&language.name);
+        let group = spec
+            .languages
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case(label))
+            .map(String::as_str)
+            .unwrap_or("Other");
+        let (lines, seconds) = groups.entry(group).or_default();
+        lines.agent.absorb(&language.lines.agent);
+        lines.human.absorb(&language.lines.human);
+        *seconds += language.recent_seconds;
+        total.absorb(&written(&language.lines));
+    }
+    let (mut other_lines, mut other_seconds) = groups.remove("Other").unwrap_or_default();
+    let mut ranked: Vec<_> = groups.into_iter().collect();
+    let by_lines = |(left_name, (left_lines, _)): &(&str, (LineShare, u64)),
+                    (right_name, (right_lines, _)): &(&str, (LineShare, u64))| {
+        right_lines
+            .total()
+            .cmp(&left_lines.total())
+            .then_with(|| left_name.cmp(right_name))
+    };
+    ranked.sort_by(by_lines);
+    let keep = ranked.len().min(spec.limit.saturating_sub(1));
+    for (_, (lines, seconds)) in ranked.drain(keep..) {
+        other_lines.agent.absorb(&lines.agent);
+        other_lines.human.absorb(&lines.human);
+        other_seconds += seconds;
+    }
+    if other_lines.total() > 0 {
+        ranked.push(("Other", (other_lines, other_seconds)));
+    }
+    ranked.sort_by(by_lines);
+    let rows = ranked
+        .into_iter()
+        .take(spec.limit)
+        .map(|(name, (lines, seconds))| language_line_row(name, &lines, seconds, spec))
+        .collect();
+    Fold::counted(rows, total)
+}
+
+fn language_line_row(name: &str, lines: &LineShare, seconds: u64, spec: &BlockSpec) -> ChartRow {
+    let row = ChartRow::new(name, change(written(lines)), lines.total());
+    let row = if spec.split {
+        row.divided(lines.agent.total(), lines.human.total())
+    } else {
+        row
+    };
+    let row = if spec.authors {
+        row.with_aside(authorship(lines, true))
+    } else {
+        row
+    };
+    timed(row, spec, seconds)
 }
 
 /// The additions and removals of a split, disregarding who made them.

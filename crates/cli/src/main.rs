@@ -32,11 +32,6 @@ const AUTO_HEIGHT_CARDS: [OutputKind; 6] = [
 ];
 const DEFAULT_STREAK_SIDES: &str = "total,longest";
 
-/// How many languages the fold keeps. Generous on purpose: a chart block trims to
-/// its own limit, and trimming earlier would decide the ranking for every block
-/// by whichever one the fold happened to sort by.
-const FOLD_LANGUAGES: usize = 200;
-
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = env::args().skip(1).collect::<Vec<_>>();
     let command = if args.is_empty() {
@@ -83,7 +78,7 @@ Commands:
 Fetch options:
   --user <login>          Profile to read (default: {DEFAULT_USER})
   --output <path>         Where to save the profile (default: {DEFAULT_DATA})
-  --authored-languages, --author-email, --min-repo-language-share
+  --authored-languages, --author-email, --min-repo-language-share, --custom-language-repo
                           Read as they are for generate; the answers they give
                           are what gets saved
 
@@ -110,6 +105,10 @@ Generate options:
   --authored-languages    Count only repositories the profile contributed to
   --author-email <email>  Extra commit email for authorship matching, repeatable
   --hide-language <name>  Language to leave out, repeatable
+  --language-alias <name=label>
+                          Override a displayed language name, repeatable
+  --custom-language-repo <owner/repo>
+                          Read custom language bytes from a repository tree, repeatable
   --min-repo-language-share <percent>
                           Ignore a language below this share of one repository
 
@@ -208,10 +207,11 @@ fn fetch(args: Vec<String>) -> Result<(), Box<dyn Error>> {
 /// Options that change what GitHub is asked for rather than what is drawn. Their
 /// answers are what a saved profile holds, which is why passing them next to a
 /// saved profile is an error rather than a quiet no-op.
-const FETCH_OPTIONS: [&str; 3] = [
+const FETCH_OPTIONS: [&str; 4] = [
     "--authored-languages",
     "--author-email",
     "--min-repo-language-share",
+    "--custom-language-repo",
 ];
 
 /// Saving a profile saves the answers to [`FETCH_OPTIONS`], so `fetch` and
@@ -224,6 +224,8 @@ fn with_fetch_options(
         config = config.with_authored_languages();
     }
     config = config.with_author_emails(option_values(args, "--author-email"));
+    config =
+        config.with_custom_language_repositories(option_values(args, "--custom-language-repo"))?;
     if let Some(value) = option_value(args, "--min-repo-language-share") {
         config = config.with_min_repo_language_share(&value)?;
     }
@@ -275,6 +277,9 @@ fn generate(args: Vec<String>) -> Result<(), Box<dyn Error>> {
     }
     config = with_fetch_options(config, &args)?;
     config = config.with_hidden_languages(option_values(&args, "--hide-language"));
+    config.language_aliases = github_personal_stats_core::custom_languages::LanguageAliases::parse(
+        option_values(&args, "--language-alias"),
+    )?;
     if let Some(value) = option_value(&args, "--stat-rows") {
         config = config.with_stat_rows(&value)?;
     }
@@ -376,10 +381,16 @@ fn update_readme(args: Vec<String>) -> Result<(), Box<dyn Error>> {
 
 /// Reads the record, folds it, and lays out the chart described by the arguments.
 fn activity_chart(args: &[String]) -> Result<String, Box<dyn Error>> {
-    let blocks = match option_value(args, "--activity-blocks") {
+    let mut blocks = match option_value(args, "--activity-blocks") {
         Some(spec) => parse_blocks(&spec)?,
         None => default_blocks(),
     };
+    let aliases = github_personal_stats_core::custom_languages::LanguageAliases::parse(
+        option_values(args, "--language-alias"),
+    )?;
+    for block in &mut blocks {
+        block.language_aliases = aliases.clone();
+    }
     Ok(render_text_chart(
         &build_blocks(&activity_folds(args, &blocks)?, &blocks),
         &chart_style(args)?,
@@ -442,10 +453,7 @@ fn activity_comparisons(
     };
     let hidden = option_values(args, "--hide-language");
 
-    // The fold keeps far more languages than any block will draw, so a block's
-    // own limit is what trims the chart. Trimming here instead would let a
-    // language be dropped for being short on time before a block that ranks by
-    // lines ever saw it.
+    // Keep all languages so the Other row can include every remaining line.
     Ok(measures
         .into_iter()
         .map(|measure| {
@@ -454,7 +462,7 @@ fn activity_comparisons(
                 measure,
                 windows,
                 as_of.as_deref(),
-                FOLD_LANGUAGES,
+                usize::MAX,
                 &hidden,
             )
         })

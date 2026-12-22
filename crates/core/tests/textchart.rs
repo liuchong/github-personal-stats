@@ -913,3 +913,188 @@ fn a_column_no_row_fills_is_not_drawn() {
     );
     assert!(!text.contains("agent lines"), "{text}");
 }
+
+#[test]
+fn language_chart_dates_the_recent_window_including_removals() {
+    let mut old = DayBucket::new("2026-10-01");
+    old.add_lines("Rust", Author::Agent, "agent", 100, 0);
+    let mut recent = DayBucket::new("2026-12-20");
+    recent.add_lines("Rust", Author::Agent, "agent", 0, 3);
+    let chart = |days: &[DayBucket]| {
+        render_text_chart(
+            &build_blocks(
+                &[compare_activity(
+                    days,
+                    ActivityMeasure::new(MEASURE_AGENT),
+                    [ActivitySpan::Days(30), ActivitySpan::All],
+                    Some("2026-12-22"),
+                    12,
+                    &[],
+                )],
+                &[BlockSpec::new(ChartValue::Lines, ChartRows::Languages)],
+            ),
+            &ChartStyle::default(),
+        )
+    };
+    assert!(!chart(&[old.clone()]).contains("From:"));
+    let rendered = chart(&[old, recent]);
+    assert!(
+        rendered.starts_with("From: 20 December 2026 - To: 20 December 2026"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("-3"), "{rendered}");
+}
+
+#[test]
+fn full_width_language_names_align_with_latin_names() {
+    use unicode_width::UnicodeWidthStr;
+    let block = ChartBlock::new("LINES BY LANGUAGE").with_rows(
+        vec![
+            ChartRow::new("赋", "+10", 10),
+            ChartRow::new("Go", "+10", 10),
+            ChartRow::new("Eliscript", "+10", 10),
+        ],
+        30,
+    );
+    let chart = render_text_chart(&[block], &ChartStyle::default());
+    let columns: Vec<_> = chart
+        .lines()
+        .filter_map(|line| line.split_once("+10").map(|(prefix, _)| prefix.width()))
+        .collect();
+    assert_eq!(columns.len(), 3);
+    assert!(
+        columns.iter().all(|position| *position == columns[0]),
+        "{chart}"
+    );
+}
+
+#[test]
+fn selected_languages_fold_every_other_line_into_one_row() {
+    let mut day = DayBucket::new("2026-12-20");
+    day.add_lines("赋", Author::Agent, "agent", 7, 3);
+    day.add_lines("Eliscript", Author::Agent, "agent", 3, 1);
+    day.add_lines("Rust", Author::Agent, "agent", 10, 0);
+    day.add_lines("JSON", Author::Human, "", 5, 2);
+    day.add_lines("Other", Author::Agent, "agent", 1, 1);
+    let fold = compare_activity(
+        &[day],
+        ActivityMeasure::new(MEASURE_AGENT),
+        [ActivitySpan::Days(30), ActivitySpan::All],
+        Some("2026-12-22"),
+        usize::MAX,
+        &[],
+    );
+    let spec =
+        BlockSpec::parse("lines/languages,languages=Fu|Eliscript,limit=3,authors=on").unwrap();
+    let chart = render_text_chart(
+        &build_blocks(std::slice::from_ref(&fold), &[spec]),
+        &ChartStyle::default(),
+    );
+    assert!(chart.contains("+26 -7"), "{chart}");
+    let rows: Vec<_> = chart
+        .lines()
+        .filter(|line| {
+            line.starts_with("Fu") || line.starts_with("Eliscript") || line.starts_with("Other")
+        })
+        .collect();
+    assert_eq!(rows.len(), 3, "{chart}");
+    assert!(
+        rows[0].starts_with("Other") && rows[0].contains("+16 -3"),
+        "{chart}"
+    );
+    assert!(
+        rows[1].starts_with("Fu") && rows[1].contains("+7 -3"),
+        "{chart}"
+    );
+    assert!(
+        rows[2].starts_with("Eliscript") && rows[2].contains("+3 -1"),
+        "{chart}"
+    );
+    for hidden in ["赋", "Rust", "JSON"] {
+        assert!(!chart.contains(hidden), "{chart}");
+    }
+    assert!(BlockSpec::parse("lines/languages,languages=Other").is_err());
+    assert!(BlockSpec::parse("lines/models,languages=Fu").is_err());
+    assert_eq!(
+        BlockSpec::parse("lines/languages,languages=赋|Fu|Eliscript")
+            .unwrap()
+            .languages,
+        ["Fu", "Eliscript"]
+    );
+    let mut aliased = BlockSpec::parse("lines/languages,languages=Custom|Eliscript").unwrap();
+    aliased.language_aliases =
+        github_personal_stats_core::custom_languages::LanguageAliases::parse(vec![
+            "Fu=Custom".to_owned(),
+        ])
+        .unwrap();
+    let chart = render_text_chart(&build_blocks(&[fold], &[aliased]), &ChartStyle::default());
+    assert!(
+        chart
+            .lines()
+            .any(|line| line.starts_with("Custom") && line.contains("+7 -3")),
+        "{chart}"
+    );
+    assert!(
+        chart
+            .lines()
+            .any(|line| line.starts_with("Other") && line.contains("+16 -3")),
+        "{chart}"
+    );
+    assert!(!chart.contains("Fu"));
+}
+
+#[test]
+fn the_five_largest_selected_languages_and_other_preserve_all_lines() {
+    let mut day = DayBucket::new("2026-12-20");
+    for (name, added) in [
+        ("Rust", 20),
+        ("Go", 19),
+        ("Zig", 18),
+        ("Python", 17),
+        ("C++", 16),
+        ("Java", 15),
+        ("JSON", 100),
+    ] {
+        day.add_lines(name, Author::Agent, "agent", added, 1);
+    }
+    day.add_lines("Other", Author::Human, "", 5, 1);
+    let fold = compare_activity(
+        &[day],
+        ActivityMeasure::new(MEASURE_AGENT),
+        [ActivitySpan::Days(30), ActivitySpan::All],
+        Some("2026-12-22"),
+        usize::MAX,
+        &[],
+    );
+    let spec = BlockSpec::parse(
+        "lines/languages,languages=Java|Python|C++|Zig|Go|Rust,limit=6,authors=on",
+    )
+    .unwrap();
+    let chart = render_text_chart(&build_blocks(&[fold], &[spec]), &ChartStyle::default());
+    assert!(chart.contains("+210 -8"), "{chart}");
+    assert!(
+        chart.lines().any(|line| line.starts_with("Other")
+            && line.contains("+120 -3")
+            && line.contains("95.12%")),
+        "{chart}"
+    );
+    let rows: Vec<_> = chart
+        .lines()
+        .filter(|line| {
+            ["Other", "Rust", "Go", "Zig", "Python", "C++"]
+                .iter()
+                .any(|name| line.starts_with(name))
+        })
+        .collect();
+    assert_eq!(rows.len(), 6, "{chart}");
+    for (row, name) in rows
+        .iter()
+        .zip(["Other", "Rust", "Go", "Zig", "Python", "C++"])
+    {
+        assert!(row.starts_with(name), "{chart}");
+    }
+    assert!(
+        !chart.contains("Java") && !chart.contains("JSON"),
+        "{chart}"
+    );
+}

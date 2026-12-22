@@ -1,7 +1,7 @@
 //! Pi session transcripts: active timestamps and per-assistant-turn tokens.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::{
     clock::LocalCalendar,
+    edits,
     error::CollectError,
     resume::{self, Captured},
     sessions::Event,
@@ -59,6 +60,8 @@ fn capture_file(
     let mut model = String::new();
     let mut days = BTreeMap::new();
     let mut moments = Vec::new();
+    let mut pending = HashMap::new();
+    let mut completed = HashSet::new();
 
     for line in transcripts::lines(path)? {
         let Some(stamp) = transcripts::field(&line, "timestamp") else {
@@ -77,7 +80,9 @@ fn capture_file(
             continue;
         }
 
-        if line.contains("\"usage\"")
+        if (line.contains("\"usage\"")
+            || line.contains("\"toolCall\"")
+            || line.contains("\"toolResult\""))
             && let Ok(event) = serde_json::from_str::<Value>(&line)
             && event["type"] == "message"
         {
@@ -85,6 +90,18 @@ fn capture_file(
             if message["role"] == "assistant" {
                 if let Some(named) = message["model"].as_str().filter(|named| !named.is_empty()) {
                     model = named.to_owned();
+                }
+                for call in message["content"].as_array().into_iter().flatten() {
+                    if call["type"] == "toolCall"
+                        && let Some(id) = call["id"].as_str()
+                        && !completed.contains(id)
+                        && let Some(change) = edits::tool(
+                            call["name"].as_str().unwrap_or_default(),
+                            &call["arguments"],
+                        )
+                    {
+                        pending.insert(id.to_owned(), (model.clone(), change));
+                    }
                 }
                 transcripts::observed(calendar, &stamp, &model, &mut moments)?;
                 transcripts::collapse_same_second(&mut moments);
@@ -101,6 +118,20 @@ fn capture_file(
                     transcripts::spend(&mut days, calendar, event_stamp, &model, usage)?;
                 }
                 continue;
+            }
+            if message["role"] == "toolResult"
+                && let Some(id) = message["toolCallId"].as_str()
+                && let Some((model, change)) = pending.remove(id)
+                && completed.insert(id.to_owned())
+                && message["isError"] == false
+                && let Some(day) = edits::day(calendar, &stamp)?
+            {
+                let change = if let Some(diff) = message["details"]["diff"].as_str() {
+                    change.with_numbered_diff(diff)
+                } else {
+                    change
+                };
+                change.record(&mut days, &day, &model);
             }
         }
 

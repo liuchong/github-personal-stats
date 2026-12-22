@@ -58,6 +58,7 @@
 <p>If old commits used emails that GitHub no longer associates with the account, add those emails as supplements. The option accepts comma-separated values and can also be repeated:</p>
 <pre data-language="yaml"><code>options: --user your-github-login --width 1000 --height 420 --authored-languages --author-email old@example.com,work@example.com</code></pre>
 <p>This mode still uses only GitHub API data. It does not clone or check out target repositories. The scope is repository-level: once a repository qualifies through GitHub contribution data, username commits, or a configured email match, its repository language sizes are counted. It does not perform per-line authorship analysis.</p>
+<p>Use <code>--custom-language-repo owner/repository</code> (repeatable) to supplement GitHub’s language data with source byte counts for Fu (<code>.fu</code>, <code>.赋</code>) and Eliscript (<code>.eli</code>). The selected repositories can include organizations. The collector reads these extensions directly and the card uses the corresponding language colors. Generated directories such as <code>dist</code>, <code>target</code> and <code>node_modules</code> are excluded from the tree counts.</p>
 <p>Hide languages that should not appear in the card:</p>
 <pre data-language="yaml"><code>options: --user your-github-login --width 1000 --height 420 --authored-languages --hide-language Ruby</code></pre>
 <p><code>--hide-language</code> accepts comma-separated values and can also be repeated.</p>

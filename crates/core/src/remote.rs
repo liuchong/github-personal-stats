@@ -32,8 +32,9 @@ use crate::{
         CALENDAR_QUERY, CalendarData, CalendarVariables, GithubClient, GithubGraphqlRequest,
         GraphqlRequest, GraphqlResponse, LoginVariables, OWNED_REPOSITORIES_QUERY,
         OwnedRepositoriesData, OwnedRepositoriesVariables, PROFILE_QUERY, ProfileData,
-        RepositoryConnection, RepositoryNode, assemble_github_data, ensure_success_body,
-        graphql_error, repository_commits_url, retry_delay, retryable_body,
+        RepositoryConnection, RepositoryNode, RepositoryTree, assemble_github_data,
+        combine_custom_languages, custom_language_bytes, ensure_success_body, graphql_error,
+        repository_commits_url, retry_delay, retryable_body,
     },
 };
 
@@ -247,13 +248,26 @@ impl GithubGraphqlClient {
                 }
             }
         }
-        Ok(assemble_github_data(
+        let mut data = assemble_github_data(
             config,
             user,
             repositories,
             authored_repository_ids.as_ref(),
             contributions,
-        ))
+        );
+        let mut custom = BTreeMap::new();
+        for repository in &config.custom_language_repositories {
+            let url =
+                format!("https://api.github.com/repos/{repository}/git/trees/HEAD?recursive=1");
+            let tree = self.get_json::<RepositoryTree>(&token, &url).await?;
+            for (language, size) in custom_language_bytes(tree)? {
+                *custom.entry(language).or_default() += size;
+            }
+        }
+        if !custom.is_empty() {
+            combine_custom_languages(&mut data.languages, custom);
+        }
+        Ok(data)
     }
 
     async fn fetch_owned_repositories(
