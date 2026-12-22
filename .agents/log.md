@@ -499,7 +499,7 @@ Clippy, and a real collection followed by rendering verified the repair.
 The renderer and collector share a registry for 赋 (`.fu`, `.赋`) and Eliscript
 (`.eli`). The language card supplements API-provided sizes from explicit
 repository trees, including organization repositories. The selected colors are
-the standard gold `#D4AF37` and avocado-pit red `#EF6049`. Text tables align
+the primary gold `#E2AF57` and avocado-pit red `#EF6049`. Text tables align
 full-width language names using display width.
 
 The line counter accepts recognised source and project text, filters data and

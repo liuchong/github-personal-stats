@@ -325,7 +325,7 @@ fn custom_languages_have_their_own_logo_colors() {
     assert!(svg.contains("Fu"));
     assert!(!svg.contains("赋"));
     assert!(svg.contains("Eliscript"));
-    assert!(svg.contains("#D4AF37"));
+    assert!(svg.contains("#E2AF57"));
     assert!(svg.contains("#EF6049"));
 
     let mut aliased = config.clone();
@@ -338,7 +338,7 @@ fn custom_languages_have_their_own_logo_colors() {
     assert!(svg.contains("Custom Language"));
     assert!(!svg.contains(">Fu<"));
     assert!(!svg.contains("赋"));
-    assert!(svg.contains("#D4AF37"));
+    assert!(svg.contains("#E2AF57"));
     let invalid = github_personal_stats_core::custom_languages::LanguageAliases::parse(vec![
         "Fu=Other".to_owned(),
     ]);

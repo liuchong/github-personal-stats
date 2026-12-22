@@ -15,7 +15,7 @@ pub const CUSTOM_LANGUAGES: &[CustomLanguage] = &[
         name: "赋",
         display_name: "Fu",
         extensions: &["fu", "赋"],
-        color: "#D4AF37",
+        color: "#E2AF57",
     },
     CustomLanguage {
         name: "Eliscript",
