@@ -267,7 +267,7 @@ One trap left a false signal along the way. `actions/checkout` fails against a r
 
 CI had been red since the storage work landed, for two reasons that both said something.
 
-The first was that four sink tests failed on the runner with `Author identity unknown`. The tests were not wrong: a runner has no `user.email`, and neither does a fresh machine. A collector that runs on a timer in the background has no business requiring the user to have configured a global git identity first, so the sink now passes an identity per command, keeping a configured one where there is one and naming the tool where there is not. Nothing is written into the checkout's configuration. This is reproduced locally with `GIT_CONFIG_GLOBAL=/dev/null`, which is worth knowing: changing `HOME` to get the same effect breaks Cargo instead.
+The first was that four sink tests failed on the runner with `Author identity unknown`. The tests were not wrong: a runner has no `user.email`, and neither does a fresh machine. A collector that runs on a timer in the background has no business requiring the user to have configured a global git identity first, so the sink now passes an identity per command, keeping a configured one where there is one and naming the tool where there is not. Nothing is written into the checkout's configuration. This is reproduced locally with `GIT_CONFIG_GLOBAL` pointing to the null device, which is worth knowing: changing `HOME` to get the same effect breaks Cargo instead.
 
 The second was coverage, at seventy-two percent against a gate of eighty-five. Raising the gate's exclusions until it passed would have been the quick answer and the wrong one, because the uncovered code was the code most worth covering: the HTTP parser that faces whatever is sent to the port, the panel that renders a page, and the reader of Cursor's database, at seven percent. Those now have tests, and three things came out of writing them that would not have come out of reading the code.
 
@@ -514,3 +514,7 @@ The language breakdown ranks eligible languages by changed lines and reserves
 one row for all remaining code. The complete language fold preserves totals,
 authorship and time. Display aliases apply to the chart and SVG cards without
 changing recorded identities or colors, and can be supplied by a deployment.
+
+## Project contribution reports
+
+Added public project ranking, SVG and JSON output, owner-only aggregate and pseudonymous views, and a public snapshot endpoint. The synthetic fixture covers mixed visibility. Validation uses offline workspace tests, Clippy and coverage. Live account access was not exercised.

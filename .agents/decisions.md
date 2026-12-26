@@ -113,3 +113,7 @@ Decision: The scheduled scan runs as `github-personal-stats-collect` and that pr
 Consequences: Replacing the running daemon waits until the child scan exists, because the timer collects once at start and a fresh in-process scan would climb straight back to the same resident size. A missing source directory stays a non-event. Tokens are still summed per source, so a launcher's copy of a tool the collector already reads is not a source.
 
 Review Date: 2026-12-29
+
+## Repository contribution reports
+
+Repository-level activity uses a separate opt-in query and report. Keep the profile query lightweight. Raw query data stays in memory. Only the selected projection reaches the renderer. The HTTP endpoint reads a configured public snapshot and rejects private rows.

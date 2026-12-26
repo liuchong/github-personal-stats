@@ -9,7 +9,7 @@ inputs:
     required: false
     default: generate
   card:
-    description: dashboard, stats, languages, streak, heat, metric, activity, or status
+    description: dashboard, stats, languages, streak, heat, metric, activity, contributions, or status
     required: false
     default: dashboard
   options:

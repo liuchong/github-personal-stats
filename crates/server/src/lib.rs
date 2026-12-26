@@ -21,6 +21,11 @@ pub fn handle_request(path: &str) -> HttpResponse {
         "/api" => render_api(query, OutputKind::Dashboard),
         "/api/dashboard" => render_api(query, OutputKind::Dashboard),
         "/api/stats" => render_api(query, OutputKind::Stats),
+        "/api/contributions" => {
+            let data = std::env::var_os("STATS_PUBLIC_REPORT")
+                .and_then(|path| std::fs::read_to_string(path).ok());
+            contribution_response(query, data.as_deref())
+        }
         "/api/languages" => render_api(query, OutputKind::Languages),
         "/api/streak" => render_api(query, OutputKind::Streak),
         "/api/activity" => render_api(query, OutputKind::Activity),
@@ -39,6 +44,30 @@ pub fn http_bytes(response: HttpResponse) -> Vec<u8> {
         response.body
     )
     .into_bytes()
+}
+
+fn contribution_response(query: &str, data: Option<&str>) -> HttpResponse {
+    use github_personal_stats_core::contributions::Report;
+    let Some(report) = data.and_then(|s| Report::public_snapshot(s).ok()) else {
+        return text_response(503, "public report unavailable");
+    };
+    if query_value(query, "format").as_deref() == Some("json") {
+        return json_response(200, report.json());
+    }
+    let order = query_value(query, "sort").unwrap_or_else(|| "commits".into());
+    let limit = query_value(query, "limit").map_or(10, |s| s.parse().unwrap_or(0));
+    match report.svg(
+        &order,
+        limit,
+        query_value(query, "theme").as_deref() == Some("dark"),
+    ) {
+        Ok(body) => HttpResponse {
+            status: 200,
+            content_type: "image/svg+xml; charset=utf-8",
+            body,
+        },
+        Err(message) => text_response(400, message),
+    }
 }
 
 fn render_api(query: &str, fallback: OutputKind) -> HttpResponse {
@@ -171,4 +200,23 @@ fn sample_github_data() -> GithubData {
             },
         ],
     }
+}
+
+#[test]
+fn contribution_route_only_serves_valid_public_reports() {
+    let body = r#"{"account":"octo","year":2025,"partial":false,"repositories":[]}"#;
+    for input in [None, Some("not json"), Some("SECRET")] {
+        assert_eq!(contribution_response("", input).status, 503);
+    }
+    assert!(contribution_response("", Some(body)).body.contains("<svg"));
+    assert!(
+        contribution_response("format=json", Some(body))
+            .body
+            .contains("octo")
+    );
+    assert_eq!(contribution_response("sort=bad", Some(body)).status, 400);
+    assert_eq!(
+        contribution_response("limit=invalid", Some(body)).status,
+        400
+    );
 }

@@ -38,6 +38,12 @@ Generate a polished GitHub profile dashboard as one SVG. The renderer owns the l
   <img src="./examples/streak.svg" alt="Streak card preview" width="100%" />
 </p>
 
+## Project contributions
+
+![Contribution card for a fictional account](examples/contributions.svg)
+
+Compare repositories by commits, merged PRs, reviews, issues, active months or stars. See [project contributions](docs/contributions.md) for public SVG and JSON output and owner-only analytics.
+
 ## Heat Ring
 
 Each node on the ring is one day of your current streak, shaded by that day's contribution count, and the ring always covers exactly the days the centre reports. Long streaks switch from ticks to averaged bands so the ring stays readable.

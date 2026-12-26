@@ -65,7 +65,7 @@ impl GithubGraphqlClient {
         })
     }
 
-    async fn post<T: for<'de> Deserialize<'de>, V: Serialize>(
+    pub(crate) async fn post<T: for<'de> Deserialize<'de>, V: Serialize>(
         &self,
         token: &str,
         query: &str,

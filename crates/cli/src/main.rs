@@ -85,7 +85,7 @@ Fetch options:
 Generate options:
   --user <login>          Profile to read (default: {DEFAULT_USER})
   --card <kind>           dashboard, stats, languages, streak, heat, metric,
-                          activity, status (default: {DEFAULT_CARD})
+                          activity, status, contributions (default: {DEFAULT_CARD})
   --output <path>         Where to write the card (default: {DEFAULT_OUTPUT})
   --width <pixels>        Card width (default: {DEFAULT_WIDTH})
   --height <pixels|auto>  Card height, or auto to fit the content of a stats,
@@ -111,6 +111,15 @@ Generate options:
                           Read custom language bytes from a repository tree, repeatable
   --min-repo-language-share <percent>
                           Ignore a language below this share of one repository
+
+Contribution card options:
+  --year <YYYY>           UTC calendar year (default: current)
+  --sort <metric>         commits, stars, merged, reviews, issues, months
+  --limit <1..100>        SVG project rows (default: 10)
+  --json <path>           Save the full selected report
+  --private <mode>        Owner-only summary or aliases, requires --output
+                          aliases also requires STATS_ALIAS_KEY
+  --fixture <path>        Array of contribution query data pages, offline
 
 Panel content options:
   --stat-rows <list>      Ordered stats rows from stars, commits, prs, issues,
@@ -232,8 +241,55 @@ fn with_fetch_options(
     Ok(config)
 }
 
+fn contributions(args: &[String]) -> Result<(), Box<dyn Error>> {
+    use github_personal_stats_core::contributions::{Report, Scope};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let user = option_value(args, "--user").ok_or("specify --user")?;
+    let today = github_personal_stats_core::date_from_ordinal(
+        (SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() / 86400) as i32,
+    );
+    let year = option_value(args, "--year")
+        .unwrap_or_else(|| today[..4].into())
+        .parse()?;
+    let scope = match option_value(args, "--private").as_deref() {
+        None if !option_flag(args, "--private") => Scope::Public,
+        Some("summary") => Scope::Summary,
+        Some("aliases") => Scope::Aliases,
+        _ => return Err("use --private summary or aliases".into()),
+    };
+    let output = option_value(args, "--output");
+    if scope != Scope::Public && output.is_none() {
+        return Err("private reports require an explicit --output".into());
+    }
+    let path = output.unwrap_or_else(|| "profile/contributions.svg".into());
+    let fixture = option_value(args, "--fixture")
+        .map(fs::read_to_string)
+        .transpose()?;
+    let key = env::var("STATS_ALIAS_KEY").ok();
+    let report = Report::collect(&user, year, scope, fixture.as_deref(), key.as_deref())?;
+    let sort = option_value(args, "--sort").unwrap_or_else(|| "commits".into());
+    let limit = option_value(args, "--limit")
+        .unwrap_or_else(|| "10".into())
+        .parse()?;
+    let svg = report.svg(
+        &sort,
+        limit,
+        option_value(args, "--theme").as_deref() == Some("dark"),
+    )?;
+    if let Some(file) = option_value(args, "--json") {
+        if file == path {
+            return Err("choose distinct SVG and JSON paths".into());
+        }
+        write_output(file.into(), report.json())?;
+    }
+    write_output(path.into(), svg)
+}
+
 fn generate(args: Vec<String>) -> Result<(), Box<dyn Error>> {
     let card = option_value(&args, "--card").unwrap_or_else(|| DEFAULT_CARD.to_owned());
+    if card == "contributions" {
+        return contributions(&args);
+    }
     let output = option_value(&args, "--output").unwrap_or_else(|| DEFAULT_OUTPUT.to_owned());
     let user = option_value(&args, "--user").unwrap_or_else(|| DEFAULT_USER.to_owned());
     let width = option_value(&args, "--width")

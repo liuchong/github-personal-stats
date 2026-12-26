@@ -4,6 +4,7 @@ pub mod aggregation;
 pub mod client;
 pub mod color;
 pub mod config;
+pub mod contributions;
 pub mod custom_languages;
 pub mod data;
 pub mod error;

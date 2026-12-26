@@ -42,3 +42,5 @@ Tests must use sanitized fixtures by default. Live network tests, if added, must
 - `heat` and `metric` are card kinds like any other, and `--metric` selects a figure using the same names `--stat-rows` and `--streak-sides` accept. One vocabulary covers panels and tiles, so `stars` cannot mean different things in different places.
 - `--height auto`, `--padding`, and `--scale` reach `GithubStatsConfig` through the same builders and `options` passthrough as every other flag. All three default to previous behaviour, so committed output is unchanged. `auto` is refused for the cards that divide a height between sections rather than being silently ignored.
 - `scale_basis_points` is an integer for the same reason the shares are: exact comparison and deterministic output. It affects the SVG's `width` and `height` only; the `viewBox` stays in layout units.
+
+The contributions card aggregates monthly commit groups, reviewed PRs, authored issues and search results for merged PRs. The GraphQL viewer must match the profile in both private modes. Do not use the general profile snapshot as the report input. The standalone fixture models data pages and exercises redaction.
